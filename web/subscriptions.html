@@ -1,0 +1,117 @@
+{{define "management-page"}}
+<main class="manage" id="main">
+  <div class="manage-inner">
+    <header class="manage-head">
+      <div>
+        {{if ne .Mode "manage"}}<a class="return-link" href="/subscriptions"><span class="icon i-left" aria-hidden="true"></span>订阅管理</a>{{end}}
+        <h1>{{.Title}}</h1>
+        {{if eq .Mode "manage"}}<p>{{.FeedCount}} 个订阅源</p>{{end}}
+        {{if eq .Mode "settings"}}<p>{{.Feed.Label}}</p>{{end}}
+      </div>
+      {{if eq .Mode "manage"}}<a class="button button-outline" href="/subscriptions/import"><span class="icon i-upload" aria-hidden="true"></span>导入与导出</a>{{end}}
+    </header>
+    {{if .Error}}<p class="form-error" id="form-error" role="alert"><span class="icon i-alert" aria-hidden="true"></span>{{.Error}}</p>{{end}}
+    {{if eq .Mode "manage"}}
+      {{if .FeedCount}}
+      <table class="feed-table">
+        <thead><tr><th scope="col">订阅源</th><th scope="col">分组</th><th scope="col">已收录</th><th scope="col">抓取上限</th><th scope="col">最近检查</th><th scope="col">操作</th></tr></thead>
+        <tbody>
+          {{range .Groups}}{{range .Feeds}}
+          <tr>
+            <td class="table-source"><a href="/?feed={{.ID}}"><span class="feed-mark" aria-hidden="true">{{initial .Label}}</span><span>{{.Label}}</span></a></td>
+            <td class="table-group">{{if .Group}}{{.Group}}{{else}}未分组{{end}}</td>
+            <td class="table-count" data-cell-label="已收录">{{.Total}} 篇</td>
+            <td class="table-limit" data-cell-label="抓取上限">{{.Limit}} 篇</td>
+            <td class="table-status" data-cell-label="最近检查">{{if .LastError}}<span title="{{.LastError}}" class="failed"><span class="icon i-alert" aria-hidden="true"></span>抓取失败</span>{{else if .LastChecked}}<time datetime="{{iso .LastChecked}}">{{dateTime .LastChecked}}</time>{{else}}等待抓取{{end}}</td>
+            <td class="table-action"><a class="button button-quiet" href="/subscriptions/{{.ID}}" aria-label="设置 {{.Label}}"><span class="icon i-settings" aria-hidden="true"></span>设置</a></td>
+          </tr>
+          {{end}}{{end}}
+        </tbody>
+      </table>
+      {{else}}
+      <div class="manage-empty">
+        <p>添加订阅后，可在这里查看抓取状态并调整每个来源的条目上限。</p>
+        <a class="button button-primary" href="/subscriptions/new"><span class="icon i-plus" aria-hidden="true"></span>添加订阅</a>
+      </div>
+      {{end}}
+    {{else if eq .Mode "import"}}
+      <div class="manage-panels">
+        <section class="manage-panel" aria-labelledby="import-heading">
+          <h2 id="import-heading">导入 OPML</h2>
+          <p>支持原有分组和批量去重。重复地址会保留现有设置。</p>
+          <form class="settings-form" action="/subscriptions/import" method="post" enctype="multipart/form-data">
+            <label class="field">
+              <span>OPML 文件 <span class="field-note">必选</span></span>
+              <input type="file" name="opml" accept=".opml,.xml,text/x-opml,application/xml,text/xml" required aria-required="true" aria-describedby="opml-help{{if .Error}} form-error{{end}}" {{if .Error}}aria-invalid="true"{{end}}>
+              <small id="opml-help">支持 .opml 和 .xml，最大 4 MiB。</small>
+            </label>
+            <div class="form-actions"><button class="button button-primary" type="submit"><span class="icon i-upload" aria-hidden="true"></span>导入订阅</button></div>
+          </form>
+        </section>
+        <section class="manage-panel" aria-labelledby="export-heading">
+          <h2 id="export-heading">导出 OPML</h2>
+          <p>导出当前的 {{.FeedCount}} 个订阅源及分组，供其他阅读器导入。</p>
+          <a class="button button-outline" href="/subscriptions/export"><span class="icon i-download" aria-hidden="true"></span>下载 OPML</a>
+        </section>
+      </div>
+    {{else}}
+      <div class="manage-panels">
+        <section class="manage-panel feed-form-panel" aria-label="来源信息">
+          {{if eq .Mode "settings"}}<p class="feed-address"><span class="icon i-rss" aria-hidden="true"></span><a href="{{.Feed.URL}}" target="_blank" rel="noopener noreferrer">{{.Feed.URL}}</a></p>{{end}}
+          <form class="settings-form" action="/subscriptions/{{if .Feed.ID}}{{.Feed.ID}}{{else}}new{{end}}" method="post">
+            {{if eq .Mode "new"}}
+            <label class="field">
+              <span>订阅地址 <span class="field-note">必填</span></span>
+              <input type="url" name="url" value="{{.Feed.URL}}" placeholder="https://example.com/feed.xml" required aria-required="true" maxlength="4096" autocomplete="url" aria-describedby="url-help{{if .Error}} form-error{{end}}">
+              <small id="url-help">填写 RSS、Atom 或 JSON Feed 的链接。</small>
+            </label>
+            {{end}}
+            <label class="field">
+              <span>订阅名称</span>
+              <input type="text" name="name" value="{{.Feed.Name}}" maxlength="160" autocomplete="off" aria-describedby="name-help">
+              <small id="name-help">留空时使用订阅源的标题。</small>
+            </label>
+            <label class="field">
+              <span>分组</span>
+              <input type="text" name="group" value="{{.Feed.Group}}" maxlength="600" autocomplete="off" placeholder="科技 / 工具" aria-describedby="group-help">
+              <small id="group-help">用「/」分隔多级分组。</small>
+            </label>
+            <label class="field">
+              <span>每次抓取上限 <span class="field-note">必填</span></span>
+              <input class="limit-input" type="number" name="limit" min="1" max="1000" step="1" value="{{.Feed.Limit}}" required aria-required="true" inputmode="numeric" aria-describedby="limit-help{{if .Error}} form-error{{end}}">
+              <small id="limit-help">填写 1 到 1000。每次最多处理最新的 N 篇，已收录的文章会保留。</small>
+            </label>
+            <div class="form-actions">
+              <button class="button button-primary" type="submit"><span class="icon {{if .Feed.ID}}i-check{{else}}i-plus{{end}}" aria-hidden="true"></span>{{if .Feed.ID}}保存设置{{else}}添加订阅{{end}}</button>
+              <a class="button button-quiet" href="/subscriptions">取消</a>
+            </div>
+          </form>
+        </section>
+        {{if eq .Mode "settings"}}
+        <section class="manage-panel" aria-labelledby="feed-status-heading">
+          <h2 id="feed-status-heading">抓取状态</h2>
+          {{if .Feed.LastError}}<p class="form-error"><span class="icon i-alert" aria-hidden="true"></span>{{.Feed.LastError}}</p>{{end}}
+          <dl class="feed-facts">
+            <div><dt>最近检查</dt><dd>{{if .Feed.LastChecked}}<time datetime="{{iso .Feed.LastChecked}}">{{dateTime .Feed.LastChecked}}</time>{{else}}等待首次抓取{{end}}</dd></div>
+            <div><dt>最近成功</dt><dd>{{if .Feed.LastSuccess}}<time datetime="{{iso .Feed.LastSuccess}}">{{dateTime .Feed.LastSuccess}}</time>{{else}}暂无{{end}}</dd></div>
+            <div><dt>本地文章</dt><dd>{{.Feed.Total}} 篇</dd></div>
+          </dl>
+          {{if .Confirm}}
+          <form method="post" class="delete-confirm" action="/subscriptions/{{.Feed.ID}}/delete">
+            <p>删除此订阅会一并移除它的文章和收藏。</p>
+            <input type="hidden" name="confirm" value="yes">
+            <div class="form-actions">
+              <button class="button button-outline danger" type="submit"><span class="icon i-trash" aria-hidden="true"></span>确认删除</button>
+              <a class="button button-quiet" href="/subscriptions/{{.Feed.ID}}">取消</a>
+            </div>
+          </form>
+          {{else}}
+          <a class="button button-quiet danger" href="/subscriptions/{{.Feed.ID}}?confirm=1"><span class="icon i-trash" aria-hidden="true"></span>删除订阅</a>
+          {{end}}
+        </section>
+        {{end}}
+      </div>
+    {{end}}
+  </div>
+</main>
+{{end}}

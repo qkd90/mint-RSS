@@ -1,0 +1,38 @@
+[
+ {
+  "date": "2026-12-02",
+  "mode": "build",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "editorial",
+  "genre": "editorial",
+  "axes": "light/display-condensed/chromatic-green",
+  "nav": "ink-green subscription rail, top bar search and add control",
+  "footer": "local refresh status and management links",
+  "imagery": "article media supplied by the subscribed feeds",
+  "photos": [],
+  "entry": "add a feed or import OPML",
+  "signature": "date-grouped article queue beside a ruled reading pane",
+  "waived": [],
+  "prompt": "以高饱和墨绿色设计 Go 与 SQLite 自托管 RSS 阅读器",
+  "finishReview": {
+   "method": "in-thread",
+   "viewports": [
+    375,
+    1280,
+    1440,
+    1920
+   ],
+   "floorFailures": 0,
+   "reflexFindings": 0,
+   "answered": [
+    "F25: mobile opens the article in a separate pane with a return link"
+   ],
+   "resolved": [
+    "search field width on small screens",
+    "wrapped article list text",
+    "consistent type weights"
+   ]
+  }
+ }
+]

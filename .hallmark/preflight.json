@@ -1,0 +1,11 @@
+{
+  "scanned": "2026-12-02",
+  "findings": {
+    "workspace": "新建 Go 项目，工作区初始只有 Git 元数据。",
+    "material": "Agr Reader 公开阅读流程、用户导入的订阅源及其文章内容。",
+    "audience": "在极空间或本地运行单用户 RSS 阅读器的人。",
+    "palette": "用户指定偏高饱和的墨绿色。"
+  },
+  "preserve": ["订阅来源、未读、收藏和文章阅读入口"],
+  "introduce": ["Editorial 主题、日期分隔的文章队列、纸色阅读区、可折叠订阅导航"]
+}

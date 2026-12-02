@@ -1,0 +1,9 @@
+/data/
+/dist/
+/.hallmark/render/
+/.hallmark/screenshots/
+/.hallmark/shots/
+/.hallmark/salt
+/.env
+/mint-rss
+/mint-rss.exe

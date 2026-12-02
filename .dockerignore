@@ -1,0 +1,9 @@
+.git
+.hallmark
+.idea
+.env
+.env.*
+data
+dist
+mint-rss
+mint-rss.exe

@@ -1,0 +1,129 @@
+{{define "page"}}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Mint RSS 是一个自托管的 RSS 阅读器。">
+  <meta name="theme-color" content="#123e31">
+  <title>{{.Title}} | Mint RSS</title>
+  <link rel="icon" href="/assets/mint.png" type="image/png">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body data-pending="{{.Pending}}" data-last-check="{{.LastCheck}}" data-page="{{.Mode}}">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <div class="app-shell">
+    <aside class="side-rail" aria-label="阅读导航">
+      <a class="brand" href="/" aria-label="Mint RSS 首页">
+        <span class="brand-mark"><span class="icon i-rss" aria-hidden="true"></span></span>
+        <span>Mint RSS</span>
+      </a>
+      {{template "navigation" .}}
+      {{template "rail-footer" .}}
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="top-context">
+          <details class="mobile-menu">
+            <summary class="icon-button" aria-label="打开导航"><span class="icon i-panel" aria-hidden="true"></span></summary>
+            <div class="mobile-rail">
+              {{template "navigation" .}}
+              {{template "rail-footer" .}}
+            </div>
+          </details>
+          {{if eq .Mode "reader"}}
+          <a class="context-link" href="/"><span class="icon i-book" aria-hidden="true"></span><span>阅读器</span></a>
+          {{else}}
+          <a class="context-link" href="/"><span class="icon i-left" aria-hidden="true"></span><span>返回阅读器</span></a>
+          {{end}}
+        </div>
+        <div class="top-actions">
+          {{if eq .Mode "reader"}}
+          <form class="search" method="get" action="/" role="search">
+            {{if .Filter.View}}<input type="hidden" name="view" value="{{.Filter.View}}">{{end}}
+            {{if .Filter.FeedID}}<input type="hidden" name="feed" value="{{.Filter.FeedID}}">{{end}}
+            <input type="search" name="q" value="{{.Filter.Query}}" maxlength="120" autocomplete="off" placeholder="搜索文章" aria-label="搜索文章">
+            <button type="submit" title="搜索" aria-label="搜索"><span class="icon i-search" aria-hidden="true"></span></button>
+          </form>
+          {{end}}
+          {{if and .FeedCount (or (eq .Mode "reader") (eq .Mode "manage") (eq .Mode "settings"))}}
+          <form action="/refresh" method="post">
+            {{template "filter-fields" .Filter}}
+            {{if and .ShowArticle .Selected}}<input type="hidden" name="article" value="{{.Selected}}">{{end}}
+            {{if ne .Mode "reader"}}<input type="hidden" name="section" value="{{.Mode}}">{{end}}
+            {{if eq .Mode "settings"}}<input type="hidden" name="feed" value="{{.Feed.ID}}">{{end}}
+            <button class="icon-button button-outline refresh-button" type="submit"
+              title="{{if .Feed.ID}}刷新此订阅{{else}}刷新全部订阅{{end}}"
+              aria-label="{{if .Feed.ID}}刷新此订阅{{else}}刷新全部订阅{{end}}"
+              {{if .Pending}}data-loading="true"{{end}}>
+              <span class="icon i-refresh" aria-hidden="true"></span>
+            </button>
+          </form>
+          {{end}}
+          {{if ne .Mode "new"}}
+          <a class="button button-primary add-button" href="/subscriptions/new" aria-label="添加订阅">
+            <span class="icon i-plus" aria-hidden="true"></span><span>添加订阅</span>
+          </a>
+          {{end}}
+        </div>
+      </header>
+      {{if .Notice}}<div class="notice" role="status"><span class="icon i-check" aria-hidden="true"></span>{{.Notice}}</div>{{end}}
+      {{if eq .Mode "reader"}}{{template "reader-page" .}}{{else}}{{template "management-page" .}}{{end}}
+    </div>
+  </div>
+</body>
+</html>
+{{end}}
+
+{{define "navigation"}}
+<nav class="side-nav" aria-label="文章与订阅">
+  <ul class="nav-items">
+    <li><a class="side-link" href="/" {{if and (eq .Mode "reader") (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-news" aria-hidden="true"></span><span>全部文章</span></a></li>
+    <li><a class="side-link" href="/?view=unread" {{if and (eq .Mode "reader") (eq .Filter.View "unread") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-inbox" aria-hidden="true"></span><span>未读</span>{{if .Unread}}<span class="side-number">{{.Unread}}</span>{{end}}</a></li>
+    <li><a class="side-link" href="/?view=starred" {{if and (eq .Mode "reader") (eq .Filter.View "starred") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-star" aria-hidden="true"></span><span>收藏</span>{{if .Starred}}<span class="side-number">{{.Starred}}</span>{{end}}</a></li>
+  </ul>
+  <div class="subscription-nav">
+    <div class="side-heading"><span>订阅源</span><a href="/subscriptions/new" class="side-plus" aria-label="添加订阅" title="添加订阅"><span class="icon i-plus" aria-hidden="true"></span></a></div>
+    {{range .Groups}}
+      {{if .Name}}<p class="group-name" title="{{.Name}}"><span class="icon i-folder" aria-hidden="true"></span><span>{{.Name}}</span></p>{{end}}
+      <ul class="nav-items">
+        {{range .Feeds}}
+        <li>
+          <a class="side-link side-feed" href="/?feed={{.ID}}" title="{{.Label}}" {{if and (eq $.Mode "reader") (eq $.Filter.FeedID .ID) (not $.Filter.Query)}}aria-current="page"{{end}}>
+            <span class="feed-mark" aria-hidden="true">{{initial .Label}}</span><span class="side-feed-name">{{.Label}}</span>
+            {{if .LastError}}<span class="icon i-alert feed-failed" title="最近一次抓取失败" aria-label="最近一次抓取失败"></span>{{else if .Unread}}<span class="side-number">{{.Unread}}</span>{{end}}
+          </a>
+        </li>
+        {{end}}
+      </ul>
+    {{else}}
+      <p class="side-empty">暂无订阅</p>
+    {{end}}
+  </div>
+</nav>
+{{end}}
+
+{{define "rail-footer"}}
+<div class="rail-footer">
+  <nav aria-label="订阅操作">
+    <a class="side-link" href="/subscriptions" {{if or (eq .Mode "manage") (eq .Mode "settings")}}aria-current="page"{{end}}><span class="icon i-settings" aria-hidden="true"></span><span>订阅管理</span></a>
+    <a class="side-link" href="/subscriptions/import" {{if eq .Mode "import"}}aria-current="page"{{end}}><span class="icon i-upload" aria-hidden="true"></span><span>导入与导出</span></a>
+  </nav>
+  <div class="sync-info" aria-live="polite">
+    <span class="icon i-clock" aria-hidden="true"></span>
+    <div>
+      <span class="sync-label" data-sync-label>{{if .Pending}}正在刷新 {{.Pending}} 个订阅{{else}}每 {{.Interval}}自动刷新{{end}}</span>
+      <span class="sync-detail" data-sync-interval hidden>每 {{.Interval}}自动刷新</span>
+      {{if .LastCheck}}<span class="sync-detail">最近检查 {{clock .LastCheck}}</span>{{end}}
+    </div>
+  </div>
+</div>
+{{end}}
+
+{{define "filter-fields"}}
+  {{if .View}}<input type="hidden" name="view" value="{{.View}}">{{end}}
+  {{if .FeedID}}<input type="hidden" name="feed" value="{{.FeedID}}">{{end}}
+  {{if .Query}}<input type="hidden" name="q" value="{{.Query}}">{{end}}
+  {{if gt .Page 1}}<input type="hidden" name="page" value="{{.Page}}">{{end}}
+{{end}}

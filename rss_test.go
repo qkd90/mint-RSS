@@ -1,0 +1,229 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestImportRefreshAndLimit(t *testing.T) {
+	ctx := t.Context()
+	dbFile := filepath.Join(t.TempDir(), "本地数据 #1", "library.db")
+	s, err := openStore(ctx, dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.db.Close() })
+
+	var conditional atomic.Int64
+	var version atomic.Int64
+	version.Store(1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		etag := fmt.Sprintf(`"v%d"`, version.Load())
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", "application/rss+xml")
+		if r.Header.Get("If-None-Match") != "" {
+			conditional.Add(1)
+		}
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>源站标题</title>
+  <item><guid>older</guid><title>较早</title><pubDate>Mon, 30 Nov 2026 10:00:00 GMT</pubDate></item>
+  <item><guid>newest</guid><title>最新版本 %d</title><link>/notes/one</link><pubDate>Wed, 02 Dec 2026 09:00:00 GMT</pubDate>
+    <description><![CDATA[<p>茶与纸</p><img src="../image.jpg" alt="示例图"><script>unsafe()</script>]]></description>
+  </item>
+  <item><guid>newest</guid><title>重复条目</title><pubDate>Tue, 01 Dec 2026 14:00:00 GMT</pubDate></item>
+  <item><guid>second</guid><title>第二篇</title><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate></item>
+</channel></rss>`, version.Load())
+	}))
+	t.Cleanup(upstream.Close)
+
+	worker := &refresher{store: s, client: feedClient(true), interval: 30 * time.Minute, wake: make(chan struct{}, 1)}
+	app, err := newWebApp(s, worker, 2, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.routes("mint", "")
+	importRequest := func() *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		file, err := form.CreateFormFile("opml", "feeds.opml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = fmt.Fprintf(file, `<opml version="2.0"><body>
+<outline text="技术"><outline text="Go"><outline text="订阅别名" type="rss" xmlUrl="%s/feed"/></outline></outline>
+<outline text="重复" type="rss" xmlUrl="%s/feed#duplicate"/>
+<outline text="无效" type="rss" xmlUrl="file:///data"/>
+</body></opml>`, upstream.URL, upstream.URL); err != nil {
+			t.Fatal(err)
+		}
+		if err = form.Close(); err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/subscriptions/import", &body)
+		request.Header.Set("Content-Type", form.FormDataContentType())
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	response := importRequest()
+	if response.Code != http.StatusSeeOther || !strings.Contains(response.Header().Get("Location"), "added=1&duplicate=1&invalid=1") {
+		t.Fatalf("导入响应 %d %q", response.Code, response.Header().Get("Location"))
+	}
+	response = importRequest()
+	if response.Code != http.StatusSeeOther || !strings.Contains(response.Header().Get("Location"), "added=0&duplicate=2&invalid=1") {
+		t.Fatalf("重复导入响应 %d %q", response.Code, response.Header().Get("Location"))
+	}
+	feeds, err := s.feeds(ctx)
+	if err != nil || len(feeds) != 1 || feeds[0].Group != "技术 / Go" || feeds[0].Limit != 2 {
+		t.Fatalf("订阅导入结果 %+v，%v", feeds, err)
+	}
+	f := feeds[0]
+
+	now := time.Now()
+	nextTarget := func() fetchTarget {
+		targets, err := s.due(ctx, now.Unix(), 4)
+		if err != nil || len(targets) != 1 {
+			t.Fatalf("待刷新订阅 %+v，%v", targets, err)
+		}
+		return targets[0]
+	}
+	save := func(target fetchTarget, result fetchResult) {
+		if result.Error != "" {
+			t.Fatalf("抓取失败：%s", result.Error)
+		}
+		if err := s.saveFetch(ctx, target, result, now.Unix(), now.Add(30*time.Minute).Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := nextTarget()
+	if blocked := fetch(ctx, feedClient(false), target); blocked.Error != errPrivateFeed.Error() {
+		t.Fatalf("默认客户端应限制局域网订阅，实际 %+v", blocked)
+	}
+	save(target, fetch(ctx, worker.client, target))
+	articles, total, _, err := s.articles(ctx, articleFilter{Page: 1})
+	if err != nil || total != 2 || len(articles) != 2 || articles[0].Title != "最新版本 1" || articles[1].Title != "第二篇" {
+		t.Fatalf("抓取上限或去重结果异常 %+v，%v", articles, err)
+	}
+	firstID := articles[0].ID
+	detail, err := s.article(ctx, firstID)
+	if err != nil || strings.Contains(detail.Content, "unsafe()") || !strings.Contains(detail.Content, upstream.URL+"/image.jpg") {
+		t.Fatalf("文章正文处理异常 %q，%v", detail.Content, err)
+	}
+	post := func(path string, form url.Values) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	for _, field := range []string{"read", "star"} {
+		response := post(fmt.Sprintf("/articles/%d/state", firstID), url.Values{"field": {field}, "value": {"1"}})
+		if response.Code != http.StatusSeeOther {
+			t.Fatalf("标记 %s 失败: %d %s", field, response.Code, response.Body.String())
+		}
+	}
+	if response := post("/refresh", url.Values{"feed": {fmt.Sprint(f.ID)}}); response.Code != http.StatusSeeOther {
+		t.Fatalf("手动刷新失败: %d", response.Code)
+	}
+	target = nextTarget()
+	unchanged := fetch(ctx, worker.client, target)
+	if !unchanged.Unchanged || conditional.Load() != 1 {
+		t.Fatalf("未命中条件请求 %+v", unchanged)
+	}
+	save(target, unchanged)
+
+	version.Store(2)
+	if err = s.enqueue(ctx, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	stale := nextTarget()
+	staleResult := fetch(ctx, worker.client, stale)
+	response = post(fmt.Sprintf("/subscriptions/%d", f.ID), url.Values{"name": {f.Label()}, "group": {f.Group}, "limit": {"3"}})
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("修改上限失败: %d %s", response.Code, response.Body.String())
+	}
+	save(stale, staleResult)
+	target = nextTarget()
+	if target.ETag != "" || target.Limit != 3 {
+		t.Fatalf("改动上限后有过期的条件请求标识 %+v", target)
+	}
+	save(target, fetch(ctx, worker.client, target))
+	if conditional.Load() != 2 {
+		t.Fatalf("调整上限后的请求仍发送 ETag")
+	}
+
+	reopened, err := openStore(ctx, dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.db.Close()
+	articles, total, _, err = reopened.articles(ctx, articleFilter{Page: 1})
+	if err != nil || total != 3 || len(articles) != 3 || articles[0].ID != firstID ||
+		!articles[0].Read || !articles[0].Starred || articles[0].Title != "最新版本 2" || articles[2].Title != "较早" {
+		t.Fatalf("SQLite 中的文章或状态有误 %+v，%v", articles, err)
+	}
+
+	for path, terms := range map[string][]string{
+		"/?view=starred":                {"收藏", "最新版本 2", "茶与纸"},
+		"/?q=" + url.QueryEscape("第二篇"): {"搜索结果", "第二篇"},
+		"/subscriptions":                {"订阅别名", "3 篇"},
+		"/subscriptions/new":            {"每次抓取上限", "name=\"url\""},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("读取 %s 返回 %d %s", path, response.Code, response.Body.String())
+		}
+		for _, term := range terms {
+			if !strings.Contains(response.Body.String(), term) {
+				t.Errorf("%s 缺少 %q", path, term)
+			}
+		}
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/subscriptions/export", nil))
+	exported, invalid, err := parseOPML(response.Body, 2)
+	want := []feed{{URL: f.URL, Name: f.Label(), Group: f.Group, Limit: 2}}
+	if response.Code != http.StatusOK || err != nil || invalid != 0 || !reflect.DeepEqual(exported, want) {
+		t.Fatalf("OPML 导出后读取异常 %+v，%v", exported, err)
+	}
+}
+
+func TestAtomAndJSONFeed(t *testing.T) {
+	for _, input := range []struct {
+		name string
+		doc  string
+	}{
+		{"atom", `<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom 源</title><entry>
+<id>tag:example.com,2026:item</id><title>测试文章</title><updated>2026-12-02T09:00:00Z</updated>
+<content type="html">&lt;p&gt;测试正文&lt;/p&gt;</content></entry></feed>`},
+		{"json", `{"version":"https://jsonfeed.org/version/1.1","title":"JSON 源",
+"items":[{"id":"1","title":"测试文章","content_html":"<p>测试正文</p>","date_published":"2026-12-02T09:00:00Z"}]}`},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, input.doc)
+			}))
+			t.Cleanup(source.Close)
+			result := fetch(t.Context(), feedClient(true), fetchTarget{URL: source.URL, Limit: 1})
+			if result.Error != "" || len(result.Entries) != 1 ||
+				result.Entries[0].Title != "测试文章" || result.Entries[0].Content != "<p>测试正文</p>" {
+				t.Fatalf("订阅解析失败 %+v", result)
+			}
+		})
+	}
+}
