@@ -115,10 +115,14 @@ func TestImportRefreshAndLimit(t *testing.T) {
 	}
 	save(target, fetch(ctx, worker.client, target))
 	articles, total, _, err := s.articles(ctx, articleFilter{Page: 1})
-	if err != nil || total != 2 || len(articles) != 2 || articles[0].Title != "最新版本 1" || articles[1].Title != "第二篇" {
+	byTitle := map[string]entry{}
+	for _, article := range articles {
+		byTitle[article.Title] = article
+	}
+	if err != nil || total != 2 || len(articles) != 2 || byTitle["最新版本 1"].ID == 0 || byTitle["第二篇"].ID == 0 {
 		t.Fatalf("抓取上限或去重结果异常 %+v，%v", articles, err)
 	}
-	firstID := articles[0].ID
+	firstID := byTitle["最新版本 1"].ID
 	detail, err := s.article(ctx, firstID)
 	if err != nil || strings.Contains(detail.Content, "unsafe()") || !strings.Contains(detail.Content, upstream.URL+"/image.jpg") {
 		t.Fatalf("文章正文处理异常 %q，%v", detail.Content, err)
@@ -147,7 +151,7 @@ func TestImportRefreshAndLimit(t *testing.T) {
 	save(target, unchanged)
 
 	version.Store(2)
-	if err = s.enqueue(ctx, f.ID); err != nil {
+	if err = s.enqueue(ctx, f.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	stale := nextTarget()
@@ -172,8 +176,13 @@ func TestImportRefreshAndLimit(t *testing.T) {
 	}
 	defer reopened.db.Close()
 	articles, total, _, err = reopened.articles(ctx, articleFilter{Page: 1})
-	if err != nil || total != 3 || len(articles) != 3 || articles[0].ID != firstID ||
-		!articles[0].Read || !articles[0].Starred || articles[0].Title != "最新版本 2" || articles[2].Title != "较早" {
+	clear(byTitle)
+	for _, article := range articles {
+		byTitle[article.Title] = article
+	}
+	updated := byTitle["最新版本 2"]
+	if err != nil || total != 3 || len(articles) != 3 || updated.ID != firstID ||
+		!updated.Read || !updated.Starred || byTitle["较早"].ID == 0 {
 		t.Fatalf("SQLite 中的文章或状态有误 %+v，%v", articles, err)
 	}
 
@@ -200,6 +209,74 @@ func TestImportRefreshAndLimit(t *testing.T) {
 	want := []feed{{URL: f.URL, Name: f.Label(), Group: f.Group, Limit: 2}}
 	if response.Code != http.StatusOK || err != nil || invalid != 0 || !reflect.DeepEqual(exported, want) {
 		t.Fatalf("OPML 导出后读取异常 %+v，%v", exported, err)
+	}
+}
+
+func TestReaderSamplesAtMostFiveArticlesPerFeed(t *testing.T) {
+	ctx := t.Context()
+	s, err := openStore(ctx, filepath.Join(t.TempDir(), "sample.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+	var sources []feed
+	for i := range 10 {
+		sources = append(sources, feed{URL: fmt.Sprintf("https://example.com/%d", i), Limit: 20})
+	}
+	if _, err := s.addFeeds(ctx, sources); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := s.due(ctx, 1, len(sources))
+	if err != nil || len(targets) != len(sources) {
+		t.Fatalf("订阅未进入抓取队列 %v, %v", targets, err)
+	}
+	for i, target := range targets {
+		count := 9
+		if i == len(targets)-1 {
+			count = 3
+		}
+		var entries []entry
+		for j := range count {
+			title := fmt.Sprintf("文章 %d", j)
+			if j == count-1 {
+				title = "末篇"
+			}
+			entries = append(entries, entry{Key: title, Title: title, Date: int64(count - j)})
+		}
+		if err := s.saveFetch(ctx, target, fetchResult{Entries: entries}, 10, 60); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter := articleFilter{Page: 1, Seed: 91}
+	first, total, page, err := s.articles(ctx, filter)
+	if err != nil || total != 48 || page != 1 || len(first) != pageSize {
+		t.Fatalf("首页抽样异常 %d/%d, %d, %v", len(first), total, page, err)
+	}
+	repeat, _, _, err := s.articles(ctx, filter)
+	if err != nil || !reflect.DeepEqual(first, repeat) {
+		t.Fatal("同一批次的文章在重复读取时发生变化")
+	}
+	filter.Page++
+	second, total, page, err := s.articles(ctx, filter)
+	if err != nil || total != 48 || page != 2 || len(second) != 8 {
+		t.Fatalf("第二页抽样异常 %d/%d, %d, %v", len(second), total, page, err)
+	}
+	seen := make(map[int64]bool)
+	byFeed := make(map[int64]int)
+	for _, article := range append(first, second...) {
+		byFeed[article.FeedID]++
+		if seen[article.ID] || byFeed[article.FeedID] > articlesPerFeed {
+			t.Fatalf("翻页出现重复文章或单源超过上限 %+v", article)
+		}
+		seen[article.ID] = true
+	}
+	resampled, _, _, err := s.articles(ctx, articleFilter{Page: 1, Seed: 92})
+	if err != nil || reflect.DeepEqual(first, resampled) {
+		t.Fatal("新批次没有重新抽样")
+	}
+	matches, total, _, err := s.articles(ctx, articleFilter{Page: 1, Query: "末篇", Seed: 91})
+	if err != nil || total != len(sources) || len(matches) != len(sources) {
+		t.Fatalf("搜索应在抽样前匹配全部来源 %d/%d, %v", len(matches), total, err)
 	}
 }
 

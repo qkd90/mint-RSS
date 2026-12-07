@@ -1,0 +1,58 @@
+{{define "login"}}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="登录 Mint RSS 阅读器。">
+  <meta name="theme-color" content="#103e30">
+  <title>登录 | Mint RSS</title>
+  <link rel="icon" href="/assets/mint.png" type="image/png">
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/login.css?v=2">
+  <script src="/assets/login.js" defer></script>
+</head>
+<body class="login-body">
+  <div class="login-screen">
+    <header class="login-brand" aria-label="Mint RSS">
+      <div class="login-wordmark">
+        <span class="brand-mark"><span class="icon i-rss" aria-hidden="true"></span></span>
+        Mint RSS
+      </div>
+      <div class="login-signal" aria-hidden="true"><span></span><span></span><span></span></div>
+    </header>
+    <main class="login-main">
+      <div class="login-box">
+        <h1>登录阅读器</h1>
+        {{if .Enabled}}
+        <p class="login-intro">使用此实例配置的账号登录。</p>
+        <form class="login-form" action="/login" method="post">
+          {{template "csrf-field" .CSRF}}
+          <input type="hidden" name="next" value="{{.Next}}">
+          {{if .Error}}<p class="form-error" id="login-error" role="alert"><span class="icon i-alert" aria-hidden="true"></span>{{.Error}}</p>{{end}}
+          <div class="field">
+            <label for="mint-user">用户名</label>
+            <input id="mint-user" type="text" name="username" value="{{.Username}}" autocomplete="username" autocapitalize="none" spellcheck="false" required {{if .Error}}aria-invalid="true" aria-describedby="login-error"{{end}}>
+          </div>
+          <div class="field">
+            <label for="mint-pass">密码</label>
+            <div class="login-password">
+              <input id="mint-pass" type="password" name="passphrase" autocomplete="current-password" required {{if .Error}}aria-invalid="true" aria-describedby="login-error"{{end}}>
+              <button class="icon-button password-toggle" type="button" aria-label="显示密码" aria-controls="mint-pass" aria-pressed="false" hidden>
+                <span class="icon i-eye" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+          <label class="login-remember"><input type="checkbox" name="remember" value="1" {{if .Remember}}checked{{end}}>自动登录（记住此浏览器）</label>
+          <button class="button button-primary login-submit" type="submit">登录</button>
+        </form>
+        {{else}}
+        <p class="login-intro">此实例尚未启用账号登录。设置 <code>MINT_PASSWORD</code> 并重启后即可使用登录页。</p>
+        <a class="button button-primary login-entry" href="/">进入阅读器</a>
+        {{end}}
+      </div>
+    </main>
+  </div>
+</body>
+</html>
+{{end}}

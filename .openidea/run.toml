@@ -1,0 +1,16 @@
+[[configurations]]
+id = "user:部署到极空间"
+name = "部署到极空间"
+kind = "shell"
+command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-nas.ps1"
+params = { mode = "text", script = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-nas.ps1" }
+emulate-terminal = true
+
+[[configurations]]
+id = "user:构造镜像"
+name = "构造镜像"
+kind = "go"
+command = "go"
+args = ["build", "mint-rss/cmd/package-image"]
+debug-adapter = "delve"
+params = { goKind = "build", runAfterBuild = "true", scope = "package", target = "mint-rss/cmd/package-image" }

@@ -8,15 +8,51 @@
         {{if eq .Mode "manage"}}<p>{{.FeedCount}} 个订阅源</p>{{end}}
         {{if eq .Mode "settings"}}<p>{{.Feed.Label}}</p>{{end}}
       </div>
-      {{if eq .Mode "manage"}}<a class="button button-outline" href="/subscriptions/import"><span class="icon i-upload" aria-hidden="true"></span>导入与导出</a>{{end}}
+      {{if eq .Mode "manage"}}
+      <div class="manage-actions">
+        {{if .PinnedCollection}}
+        <a class="button button-outline" href="/?view=pinned"><span class="icon i-book" aria-hidden="true"></span>打开置顶合集</a>
+        {{else}}
+        <form method="post" action="/subscriptions/pinned-collection">
+          {{template "csrf-field" .CSRF}}
+          <button class="button button-outline" type="submit"><span class="icon i-book" aria-hidden="true"></span>生成置顶合集</button>
+        </form>
+        {{end}}
+        {{if .FailedCount}}<a class="button button-outline danger" href="/subscriptions?confirm=failed"><span class="icon i-trash" aria-hidden="true"></span>清理失败订阅源（{{.FailedCount}}）</a>{{end}}
+        <a class="button button-outline" href="/subscriptions/import"><span class="icon i-upload" aria-hidden="true"></span>导入与导出</a>
+      </div>
+      {{end}}
     </header>
     {{if .Error}}<p class="form-error" id="form-error" role="alert"><span class="icon i-alert" aria-hidden="true"></span>{{.Error}}</p>{{end}}
     {{if eq .Mode "manage"}}
+      {{if .Confirm}}
+      <section class="manage-panel cleanup-confirm" aria-labelledby="cleanup-heading">
+        <h2 id="cleanup-heading">删除{{if .TimeoutOnly}}超时{{else}}抓取失败的{{end}}订阅源</h2>
+        <p>以下 {{len .FailedFeeds}} 个订阅源在最近一次抓取时{{if .TimeoutOnly}}超时{{else}}失败{{end}}。删除后，它们的文章和收藏会一并移除。</p>
+        <ul class="cleanup-list">
+          {{range .FailedFeeds}}
+          <li>
+            <span class="feed-mark" aria-hidden="true">{{initial .Label}}</span>
+            <div><strong>{{.Label}}</strong><div class="cleanup-error">{{.LastError}}</div></div>
+          </li>
+          {{end}}
+        </ul>
+        <form method="post" action="{{if .TimeoutOnly}}/subscriptions/delete-timeouts{{else}}/subscriptions/delete-failed{{end}}" class="delete-confirm">
+          {{template "csrf-field" .CSRF}}
+          <input type="hidden" name="confirm" value="yes">
+          {{if not .TimeoutOnly}}{{range .FailedFeeds}}<input type="hidden" name="id" value="{{.ID}}">{{end}}{{end}}
+          <div class="form-actions">
+            <button class="button button-outline danger" type="submit"><span class="icon i-trash" aria-hidden="true"></span>确认删除 {{len .FailedFeeds}} 个订阅源</button>
+            <a class="button button-quiet" href="/subscriptions">取消</a>
+          </div>
+        </form>
+      </section>
+      {{end}}
       {{if .FeedCount}}
       <table class="feed-table">
         <thead><tr><th scope="col">订阅源</th><th scope="col">分组</th><th scope="col">已收录</th><th scope="col">抓取上限</th><th scope="col">最近检查</th><th scope="col">操作</th></tr></thead>
         <tbody>
-          {{range .Groups}}{{range .Feeds}}
+          {{range .Feeds}}
           <tr>
             <td class="table-source"><a href="/?feed={{.ID}}"><span class="feed-mark" aria-hidden="true">{{initial .Label}}</span><span>{{.Label}}</span></a></td>
             <td class="table-group">{{if .Group}}{{.Group}}{{else}}未分组{{end}}</td>
@@ -25,7 +61,7 @@
             <td class="table-status" data-cell-label="最近检查">{{if .LastError}}<span title="{{.LastError}}" class="failed"><span class="icon i-alert" aria-hidden="true"></span>抓取失败</span>{{else if .LastChecked}}<time datetime="{{iso .LastChecked}}">{{dateTime .LastChecked}}</time>{{else}}等待抓取{{end}}</td>
             <td class="table-action"><a class="button button-quiet" href="/subscriptions/{{.ID}}" aria-label="设置 {{.Label}}"><span class="icon i-settings" aria-hidden="true"></span>设置</a></td>
           </tr>
-          {{end}}{{end}}
+          {{end}}
         </tbody>
       </table>
       {{else}}
@@ -40,6 +76,7 @@
           <h2 id="import-heading">导入 OPML</h2>
           <p>支持原有分组和批量去重。重复地址会保留现有设置。</p>
           <form class="settings-form" action="/subscriptions/import" method="post" enctype="multipart/form-data">
+            {{template "csrf-field" .CSRF}}
             <label class="field">
               <span>OPML 文件 <span class="field-note">必选</span></span>
               <input type="file" name="opml" accept=".opml,.xml,text/x-opml,application/xml,text/xml" required aria-required="true" aria-describedby="opml-help{{if .Error}} form-error{{end}}" {{if .Error}}aria-invalid="true"{{end}}>
@@ -59,6 +96,7 @@
         <section class="manage-panel feed-form-panel" aria-label="来源信息">
           {{if eq .Mode "settings"}}<p class="feed-address"><span class="icon i-rss" aria-hidden="true"></span><a href="{{.Feed.URL}}" target="_blank" rel="noopener noreferrer">{{.Feed.URL}}</a></p>{{end}}
           <form class="settings-form" action="/subscriptions/{{if .Feed.ID}}{{.Feed.ID}}{{else}}new{{end}}" method="post">
+            {{template "csrf-field" .CSRF}}
             {{if eq .Mode "new"}}
             <label class="field">
               <span>订阅地址 <span class="field-note">必填</span></span>
@@ -98,6 +136,7 @@
           </dl>
           {{if .Confirm}}
           <form method="post" class="delete-confirm" action="/subscriptions/{{.Feed.ID}}/delete">
+            {{template "csrf-field" .CSRF}}
             <p>删除此订阅会一并移除它的文章和收藏。</p>
             <input type="hidden" name="confirm" value="yes">
             <div class="form-actions">

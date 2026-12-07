@@ -1,0 +1,15 @@
+version = 1
+name = "Mint RSS"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "构造镜像"
+icon = "run"
+command = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./cmd/package-image/run.ps1"
+
+[[actions]]
+name = "部署到极空间"
+icon = "run"
+command = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/deploy-nas.ps1"

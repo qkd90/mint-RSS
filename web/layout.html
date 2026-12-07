@@ -8,10 +8,10 @@
   <meta name="theme-color" content="#123e31">
   <title>{{.Title}} | Mint RSS</title>
   <link rel="icon" href="/assets/mint.png" type="image/png">
-  <link rel="stylesheet" href="/assets/app.css">
-  <script src="/assets/app.js" defer></script>
+  <link rel="stylesheet" href="/assets/app.css?v=5">
+  <script src="/assets/app.js?v=5" defer></script>
 </head>
-<body data-pending="{{.Pending}}" data-last-check="{{.LastCheck}}" data-page="{{.Mode}}">
+<body data-pending="{{.Pending}}" data-last-check="{{.LastCheck}}" data-page="{{.Mode}}" data-csrf="{{.CSRF}}"{{if and (eq .Mode "reader") (not .Total) (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}} data-first-articles="true"{{end}}>
   <a class="skip-link" href="#main">跳到主要内容</a>
   <div class="app-shell">
     <aside class="side-rail" aria-label="阅读导航">
@@ -25,7 +25,7 @@
     <div class="workspace">
       <header class="topbar">
         <div class="top-context">
-          <details class="mobile-menu">
+          <details class="mobile-menu"{{if .OpenSidebar}} open{{end}}>
             <summary class="icon-button" aria-label="打开导航"><span class="icon i-panel" aria-hidden="true"></span></summary>
             <div class="mobile-rail">
               {{template "navigation" .}}
@@ -49,13 +49,14 @@
           {{end}}
           {{if and .FeedCount (or (eq .Mode "reader") (eq .Mode "manage") (eq .Mode "settings"))}}
           <form action="/refresh" method="post">
+            {{template "csrf-field" .CSRF}}
             {{template "filter-fields" .Filter}}
             {{if and .ShowArticle .Selected}}<input type="hidden" name="article" value="{{.Selected}}">{{end}}
             {{if ne .Mode "reader"}}<input type="hidden" name="section" value="{{.Mode}}">{{end}}
             {{if eq .Mode "settings"}}<input type="hidden" name="feed" value="{{.Feed.ID}}">{{end}}
             <button class="icon-button button-outline refresh-button" type="submit"
-              title="{{if .Feed.ID}}刷新此订阅{{else}}刷新全部订阅{{end}}"
-              aria-label="{{if .Feed.ID}}刷新此订阅{{else}}刷新全部订阅{{end}}"
+              title="{{if .Feed.ID}}刷新此订阅{{else if eq .Filter.View "pinned"}}刷新置顶合集{{else}}刷新全部订阅{{end}}"
+              aria-label="{{if .Feed.ID}}刷新此订阅{{else if eq .Filter.View "pinned"}}刷新置顶合集{{else}}刷新全部订阅{{end}}"
               {{if .Pending}}data-loading="true"{{end}}>
               <span class="icon i-refresh" aria-hidden="true"></span>
             </button>
@@ -72,6 +73,13 @@
       {{if eq .Mode "reader"}}{{template "reader-page" .}}{{else}}{{template "management-page" .}}{{end}}
     </div>
   </div>
+  <div class="feed-menu" id="feed-menu" role="menu" aria-label="订阅源操作" hidden>
+    <button type="button" role="menuitem" data-action="up">上移</button>
+    <button type="button" role="menuitem" data-action="down">下移</button>
+    <hr aria-hidden="true">
+    <button type="button" role="menuitem" data-action="pin">置顶</button>
+    <button type="button" role="menuitem" data-action="delete" class="danger"><span class="icon i-trash" aria-hidden="true"></span>删除订阅源</button>
+  </div>
 </body>
 </html>
 {{end}}
@@ -82,21 +90,34 @@
     <li><a class="side-link" href="/" {{if and (eq .Mode "reader") (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-news" aria-hidden="true"></span><span>全部文章</span></a></li>
     <li><a class="side-link" href="/?view=unread" {{if and (eq .Mode "reader") (eq .Filter.View "unread") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-inbox" aria-hidden="true"></span><span>未读</span>{{if .Unread}}<span class="side-number">{{.Unread}}</span>{{end}}</a></li>
     <li><a class="side-link" href="/?view=starred" {{if and (eq .Mode "reader") (eq .Filter.View "starred") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-star" aria-hidden="true"></span><span>收藏</span>{{if .Starred}}<span class="side-number">{{.Starred}}</span>{{end}}</a></li>
+    {{if .PinnedCollection}}<li><a class="side-link" href="/?view=pinned" {{if and (eq .Mode "reader") (eq .Filter.View "pinned") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-book" aria-hidden="true"></span><span>置顶合集</span></a></li>{{end}}
   </ul>
   <div class="subscription-nav">
     <div class="side-heading"><span>订阅源</span><a href="/subscriptions/new" class="side-plus" aria-label="添加订阅" title="添加订阅"><span class="icon i-plus" aria-hidden="true"></span></a></div>
     {{range .Groups}}
-      {{if .Name}}<p class="group-name" title="{{.Name}}"><span class="icon i-folder" aria-hidden="true"></span><span>{{.Name}}</span></p>{{end}}
-      <ul class="nav-items">
-        {{range .Feeds}}
-        <li>
-          <a class="side-link side-feed" href="/?feed={{.ID}}" title="{{.Label}}" {{if and (eq $.Mode "reader") (eq $.Filter.FeedID .ID) (not $.Filter.Query)}}aria-current="page"{{end}}>
-            <span class="feed-mark" aria-hidden="true">{{initial .Label}}</span><span class="side-feed-name">{{.Label}}</span>
-            {{if .LastError}}<span class="icon i-alert feed-failed" title="最近一次抓取失败" aria-label="最近一次抓取失败"></span>{{else if .Unread}}<span class="side-number">{{.Unread}}</span>{{end}}
-          </a>
-        </li>
+      <div class="side-group"{{if .Pinned}} data-pinned-group{{else if .Name}} data-group="{{.Name}}"{{end}}>
+        {{if .Pinned}}
+        <div class="group-name"><span class="icon i-folder" aria-hidden="true"></span><span>置顶</span></div>
+        {{else if .Name}}
+        <button class="group-name group-toggle" type="button" aria-expanded="true" title="{{.Name}}">
+          <span class="icon i-folder" aria-hidden="true"></span><span class="group-label">{{.Name}}</span><span class="group-caret" aria-hidden="true"></span>
+        </button>
         {{end}}
-      </ul>
+        <ul class="nav-items">
+          {{range .Feeds}}
+          <li class="side-feed-row">
+            <div class="side-swipe-actions" hidden>
+              <button class="side-swipe-delete" type="button" data-action="delete" aria-label="删除订阅源 {{.Label}}">删除</button>
+              <button class="side-swipe-pin" type="button" data-action="pin" aria-label="{{if .PinPosition}}取消置顶{{else}}置顶{{end}}订阅源 {{.Label}}">{{if .PinPosition}}取消置顶{{else}}置顶{{end}}</button>
+            </div>
+            <a class="side-link side-feed" href="/?feed={{.ID}}" title="{{.Label}}" data-feed-id="{{.ID}}" data-feed-name="{{.Label}}" data-feed-pinned="{{if .PinPosition}}true{{else}}false{{end}}" {{if and (eq $.Mode "reader") (eq $.Filter.FeedID .ID) (not $.Filter.Query)}}aria-current="page"{{end}}>
+              <span class="feed-mark" aria-hidden="true">{{initial .Label}}</span><span class="side-feed-name">{{.Label}}</span>
+              {{if .LastError}}<span class="icon i-alert feed-failed" title="最近一次抓取失败" aria-label="最近一次抓取失败"></span>{{else if .Unread}}<span class="side-number">{{.Unread}}</span>{{end}}
+            </a>
+          </li>
+          {{end}}
+        </ul>
+      </div>
     {{else}}
       <p class="side-empty">暂无订阅</p>
     {{end}}
@@ -109,6 +130,9 @@
   <nav aria-label="订阅操作">
     <a class="side-link" href="/subscriptions" {{if or (eq .Mode "manage") (eq .Mode "settings")}}aria-current="page"{{end}}><span class="icon i-settings" aria-hidden="true"></span><span>订阅管理</span></a>
     <a class="side-link" href="/subscriptions/import" {{if eq .Mode "import"}}aria-current="page"{{end}}><span class="icon i-upload" aria-hidden="true"></span><span>导入与导出</span></a>
+    {{if .CanLogout}}
+    <form method="post" action="/logout">{{template "csrf-field" .CSRF}}<button class="side-link rail-logout" type="submit"><span class="icon i-logout" aria-hidden="true"></span><span>退出登录</span></button></form>
+    {{end}}
   </nav>
   <div class="sync-info" aria-live="polite">
     <span class="icon i-clock" aria-hidden="true"></span>
@@ -126,4 +150,7 @@
   {{if .FeedID}}<input type="hidden" name="feed" value="{{.FeedID}}">{{end}}
   {{if .Query}}<input type="hidden" name="q" value="{{.Query}}">{{end}}
   {{if gt .Page 1}}<input type="hidden" name="page" value="{{.Page}}">{{end}}
+  {{if .Seed}}<input type="hidden" name="sample" value="{{.Seed}}">{{end}}
 {{end}}
+
+{{define "csrf-field"}}<input type="hidden" name="csrf" value="{{.}}">{{end}}

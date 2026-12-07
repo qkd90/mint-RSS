@@ -12,16 +12,14 @@
       {{if .Feed.LastError}}<p class="stream-error"><span class="icon i-alert" aria-hidden="true"></span><span>{{.Feed.LastError}}</span></p>{{end}}
     </header>
     <div class="stream-scroll">
-      {{range .Days}}
-      <div class="day-header">{{.Label}}</div>
+      {{if .Articles}}
       <ul class="article-rows">
-        {{range .Entries}}
+        {{range .Articles}}
         <li>
           <a class="article-row{{if not .Read}} is-unread{{end}}" href="{{reader $.Filter .ID}}" {{if eq $.Selected .ID}}aria-current="true"{{end}}>
             <span class="row-meta">
               <span class="row-source">{{.FeedName}}</span>
               {{if .Starred}}<span class="icon i-star row-star" aria-label="已收藏"></span>{{end}}
-              <time datetime="{{iso .SortDate}}">{{clock .SortDate}}</time>
             </span>
             <span class="row-title">{{if not .Read}}<span class="visually-hidden">未读：</span>{{end}}{{.Title}}</span>
             {{if .Summary}}<span class="row-summary">{{teaser .Summary}}</span>{{end}}
@@ -43,6 +41,8 @@
         {{else if eq .Filter.View "unread"}}
           <p><span class="icon i-inbox" aria-hidden="true"></span>没有未读文章</p>
           <a href="/">浏览全部文章</a>
+        {{else if eq .Filter.View "pinned"}}
+          <p><span class="icon i-book" aria-hidden="true"></span>置顶合集暂无文章</p>
         {{else}}
           <p><span class="icon i-inbox" aria-hidden="true"></span>还没有文章</p>
           {{if .Feed.LastError}}<a href="/subscriptions/{{.Feed.ID}}">查看订阅设置</a>{{end}}
@@ -64,6 +64,7 @@
       <a class="button back-button" href="{{reader .Filter 0}}"><span class="icon i-left" aria-hidden="true"></span>文章列表</a>
       <div class="reading-actions">
         <form method="post" action="/articles/{{.Article.ID}}/state">
+          {{template "csrf-field" .CSRF}}
           {{template "filter-fields" .Filter}}
           <input type="hidden" name="field" value="read"><input type="hidden" name="value" value="{{if .Article.Read}}0{{else}}1{{end}}">
           <button class="button button-quiet" type="submit" title="{{if .Article.Read}}标为未读{{else}}标为已读{{end}}">
@@ -71,6 +72,7 @@
           </button>
         </form>
         <form method="post" action="/articles/{{.Article.ID}}/state">
+          {{template "csrf-field" .CSRF}}
           {{template "filter-fields" .Filter}}
           <input type="hidden" name="field" value="star"><input type="hidden" name="value" value="{{if .Article.Starred}}0{{else}}1{{end}}">
           <button class="button button-quiet star-toggle" type="submit" title="{{if .Article.Starred}}取消收藏{{else}}收藏文章{{end}}" aria-pressed="{{.Article.Starred}}">
@@ -121,6 +123,8 @@
           <h2>还没有收藏</h2><p>在阅读页收藏一篇文章，就能在这里找到它。</p>
         {{else if eq .Filter.View "unread"}}
           <h2>没有未读文章</h2><a class="button button-outline" href="/">浏览全部文章</a>
+        {{else if eq .Filter.View "pinned"}}
+          <h2>置顶合集暂无文章</h2><p>在侧栏置顶订阅源后，它的文章会自动加入合集。</p>
         {{else}}
           <h2>暂时没有文章</h2><a class="button button-outline" href="/subscriptions">检查订阅状态</a>
         {{end}}

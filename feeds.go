@@ -38,10 +38,12 @@ var (
 )
 
 type refresher struct {
-	store    *store
-	client   *http.Client
-	interval time.Duration
-	wake     chan struct{}
+	store             *store
+	client            *http.Client
+	interval          time.Duration
+	wake              chan struct{}
+	zhihuAccessSecret string
+	zhihuQuotaMu      sync.Mutex
 }
 
 func (r *refresher) notify() {
@@ -62,7 +64,15 @@ func (r *refresher) run(ctx context.Context) {
 		var batch sync.WaitGroup
 		for _, target := range targets {
 			batch.Go(func() {
+				zhihuHot := isZhihuHot(target.URL)
+				if zhihuHot && r.zhihuAccessSecret != "" {
+					// 热榜列表未变化时，仍可给还没收到回答的条目补摘要。
+					target.ValidatorURL = ""
+				}
 				result := fetch(ctx, r.client, target)
+				if zhihuHot && len(result.Entries) != 0 {
+					r.enrichZhihuAnswers(ctx, target, result.Entries)
+				}
 				if ctx.Err() != nil {
 					return
 				}
@@ -210,12 +220,23 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 		return nil
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.URL, nil)
+	fetchURL := target.URL
+	zhihuHot := isZhihuHot(target.URL)
+	if zhihuHot {
+		fetchURL = zhihuHotDataURL
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
 		return fetchResult{Error: "订阅地址无效"}
 	}
 	request.Header.Set("User-Agent", "MintRSS/1.0 (RSS reader)")
 	request.Header.Set("Accept", "application/atom+xml, application/rss+xml, application/feed+json, application/xml, text/xml, */*;q=0.5")
+	switch {
+	case zhihuHot:
+		request.Header.Set("Accept", "application/json")
+	case target.URL == hupuHotURL:
+		request.Header.Set("Accept", "text/html")
+	}
 	conditional(request)
 	response, err := redirectClient.Do(request)
 	if err != nil {
@@ -259,9 +280,19 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 	if len(body) > maxFeedBytes {
 		return fetchResult{Error: "订阅响应超过 8 MiB"}
 	}
-	parsed, err := gofeed.NewParser().Parse(bytes.NewReader(body))
+	parse := gofeed.NewParser().Parse
+	parseError := "无法解析订阅，请使用 RSS、Atom 或 JSON Feed 链接"
+	switch {
+	case zhihuHot:
+		parse = parseZhihuHot
+		parseError = "暂时无法解析知乎热榜"
+	case target.URL == hupuHotURL:
+		parse = parseHupuHot
+		parseError = "暂时无法解析虎扑热榜"
+	}
+	parsed, err := parse(bytes.NewReader(body))
 	if err != nil {
-		return fetchResult{Error: "无法解析订阅，请使用 RSS、Atom 或 JSON Feed 链接"}
+		return fetchResult{Error: parseError}
 	}
 	return fetchResult{
 		Title: compactText(parsed.Title, 160), ValidatorURL: response.Request.URL.String(),
@@ -288,9 +319,11 @@ func collectEntries(parsed *gofeed.Feed, sourceURL *url.URL, limit int) []entry 
 		}
 		items = append(items, c)
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].date.After(items[j].date)
-	})
+	if parsed.Link != zhihuHotURL {
+		sort.SliceStable(items, func(i, j int) bool {
+			return items[i].date.After(items[j].date)
+		})
+	}
 
 	feedBase := sourceURL
 	if link := webLink(parsed.Link, sourceURL); link != "" {

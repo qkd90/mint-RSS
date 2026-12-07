@@ -2,8 +2,7 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"crypto/subtle"
+	"cmp"
 	"database/sql"
 	"embed"
 	"encoding/json"
@@ -13,8 +12,10 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,22 +25,17 @@ import (
 var webFiles embed.FS
 
 type webApp struct {
-	store    *store
-	worker   *refresher
-	views    *template.Template
-	assets   fs.FS
-	limit    int
-	location *time.Location
+	store  *store
+	worker *refresher
+	views  *template.Template
+	assets fs.FS
+	limit  int
 }
 
 type feedGroup struct {
-	Name  string
-	Feeds []feed
-}
-
-type articleDay struct {
-	Label   string
-	Entries []entry
+	Name   string
+	Feeds  []feed
+	Pinned bool
 }
 
 type page struct {
@@ -47,7 +43,8 @@ type page struct {
 	Title     string
 	Filter    articleFilter
 	Groups    []feedGroup
-	Days      []articleDay
+	Feeds     []feed
+	Articles  []entry
 	FeedCount int
 	Unread    int
 	Total     int
@@ -56,15 +53,22 @@ type page struct {
 	LastCheck int64
 	Interval  string
 
-	ShowArticle bool
-	Article     entry
-	ArticleHTML template.HTML
-	Selected    int64
-	Feed        feed
-	Confirm     bool
-	HasNext     bool
-	Notice      string
-	Error       string
+	ShowArticle      bool
+	Article          entry
+	ArticleHTML      template.HTML
+	Selected         int64
+	Feed             feed
+	Confirm          bool
+	FailedFeeds      []feed
+	FailedCount      int
+	TimeoutOnly      bool
+	HasNext          bool
+	Notice           string
+	Error            string
+	CanLogout        bool
+	CSRF             string
+	PinnedCollection bool
+	OpenSidebar      bool
 }
 
 func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*webApp, error) {
@@ -112,13 +116,18 @@ func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*web
 	if err != nil {
 		return nil, err
 	}
-	return &webApp{store: s, worker: r, views: views, assets: assets, limit: limit, location: location}, nil
+	return &webApp{store: s, worker: r, views: views, assets: assets, limit: limit}, nil
 }
 
 func (a *webApp) routes(user, passphrase string) http.Handler {
 	mux := http.NewServeMux()
+	auth := newLoginAuth(a, user, passphrase)
+	mux.HandleFunc("GET /login", auth.login)
+	mux.HandleFunc("POST /login", auth.login)
+	mux.HandleFunc("POST /logout", auth.logout)
 	mux.HandleFunc("GET /{$}", a.reader)
 	mux.HandleFunc("GET /status", a.status)
+	mux.HandleFunc("GET "+zhihuRSSPath, a.zhihuAnswersRSS)
 	mux.HandleFunc("POST /refresh", a.refresh)
 	mux.HandleFunc("POST /articles/{id}/state", a.articleState)
 	mux.HandleFunc("GET /subscriptions", a.subscriptions)
@@ -130,6 +139,11 @@ func (a *webApp) routes(user, passphrase string) http.Handler {
 	mux.HandleFunc("GET /subscriptions/{id}", a.subscriptions)
 	mux.HandleFunc("POST /subscriptions/{id}", a.updateFeed)
 	mux.HandleFunc("POST /subscriptions/{id}/delete", a.deleteFeed)
+	mux.HandleFunc("POST /subscriptions/{id}/move", a.moveFeed)
+	mux.HandleFunc("POST /subscriptions/{id}/pin", a.pinFeed)
+	mux.HandleFunc("POST /subscriptions/pinned-collection", a.createPinnedCollection)
+	mux.HandleFunc("POST /subscriptions/delete-timeouts", a.deleteTimeoutFeeds)
+	mux.HandleFunc("POST /subscriptions/delete-failed", a.deleteFailedFeeds)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(a.assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.store.db.PingContext(r.Context()); err != nil {
@@ -139,22 +153,12 @@ func (a *webApp) routes(user, passphrase string) http.Handler {
 		w.Write([]byte("ok\n"))
 	})
 
-	protected := http.NewCrossOriginProtection().Handler(mux)
-	wantUser, wantPass := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(passphrase))
+	protected := a.protectForms(auth.protect(mux))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: http:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'")
 		w.Header().Set("Cache-Control", "no-store")
-		if passphrase != "" && r.URL.Path != "/healthz" {
-			u, p, ok := r.BasicAuth()
-			gotUser, gotPass := sha256.Sum256([]byte(u)), sha256.Sum256([]byte(p))
-			if !ok || (subtle.ConstantTimeCompare(gotUser[:], wantUser[:])&subtle.ConstantTimeCompare(gotPass[:], wantPass[:])) != 1 {
-				w.Header().Set("WWW-Authenticate", `Basic realm="Mint RSS", charset="UTF-8"`)
-				http.Error(w, "需要登录", http.StatusUnauthorized)
-				return
-			}
-		}
 		if strings.HasPrefix(r.URL.Path, "/assets/") {
 			w.Header().Set("Cache-Control", "private, max-age=3600")
 		}
@@ -167,17 +171,22 @@ func (a *webApp) library(r *http.Request) (page, error) {
 	if err != nil {
 		return page{}, err
 	}
-	data := page{FeedCount: len(feeds), Interval: a.worker.interval.String()}
+	data := page{Feeds: feeds, FeedCount: len(feeds), Interval: a.worker.interval.String()}
 	if a.worker.interval%time.Minute == 0 {
 		data.Interval = fmt.Sprintf("%d 分钟", a.worker.interval/time.Minute)
 	}
 	now := time.Now().Unix()
+	var pinned []feed
 	for _, f := range feeds {
-		if len(data.Groups) == 0 || data.Groups[len(data.Groups)-1].Name != f.Group {
-			data.Groups = append(data.Groups, feedGroup{Name: f.Group})
+		if f.PinPosition > 0 {
+			pinned = append(pinned, f)
+		} else {
+			if len(data.Groups) == 0 || data.Groups[len(data.Groups)-1].Name != f.Group {
+				data.Groups = append(data.Groups, feedGroup{Name: f.Group})
+			}
+			group := &data.Groups[len(data.Groups)-1]
+			group.Feeds = append(group.Feeds, f)
 		}
-		group := &data.Groups[len(data.Groups)-1]
-		group.Feeds = append(group.Feeds, f)
 		data.Unread += f.Unread
 		data.Total += f.Total
 		data.LastCheck = max(data.LastCheck, f.LastChecked)
@@ -185,7 +194,13 @@ func (a *webApp) library(r *http.Request) (page, error) {
 			data.Pending++
 		}
 	}
-	err = a.store.db.QueryRowContext(r.Context(), "SELECT count(*) FROM articles WHERE is_starred=1").Scan(&data.Starred)
+	if len(pinned) > 0 {
+		slices.SortStableFunc(pinned, func(a, b feed) int { return cmp.Compare(b.PinPosition, a.PinPosition) })
+		data.Groups = append([]feedGroup{{Name: "置顶", Feeds: pinned, Pinned: true}}, data.Groups...)
+	}
+	err = a.store.db.QueryRowContext(r.Context(), `SELECT
+(SELECT count(*) FROM articles WHERE is_starred=1),
+EXISTS (SELECT 1 FROM app_settings WHERE key='pinned_collection')`).Scan(&data.Starred, &data.PinnedCollection)
 	return data, err
 }
 
@@ -197,19 +212,27 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 	}
 	params := r.URL.Query()
 	filter := readFilter(params)
+	if filter.Seed == 0 {
+		filter.Seed = rand.Int64() | 1
+	}
 	data.Mode, data.Title = "reader", "全部文章"
 	switch filter.View {
 	case "unread":
 		data.Title = "未读"
 	case "starred":
 		data.Title = "收藏"
+	case "pinned":
+		if !data.PinnedCollection {
+			http.NotFound(w, r)
+			return
+		}
+		data.Title = "置顶合集"
 	}
 	if filter.FeedID > 0 {
-		for _, group := range data.Groups {
-			for _, f := range group.Feeds {
-				if f.ID == filter.FeedID {
-					data.Feed, data.Title = f, f.Label()
-				}
+		for _, f := range data.Feeds {
+			if f.ID == filter.FeedID {
+				data.Feed, data.Title = f, f.Label()
+				break
 			}
 		}
 		if data.Feed.ID == 0 {
@@ -223,33 +246,10 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter.Page = pageIndex
-	data.Filter, data.Total = filter, total
+	data.Filter, data.Articles, data.Total = filter, articles, total
 	data.HasNext = filter.Page < (total+pageSize-1)/pageSize
 	if filter.Query != "" {
 		data.Title = "搜索结果"
-	}
-
-	now := time.Now().In(a.location)
-	today := now.Format(time.DateOnly)
-	yesterday := now.AddDate(0, 0, -1).Format(time.DateOnly)
-	for _, p := range articles {
-		date := time.Unix(p.SortDate, 0).In(a.location)
-		label := date.Format("2006年1月2日")
-		switch date.Format(time.DateOnly) {
-		case today:
-			label = "今天"
-		case yesterday:
-			label = "昨天"
-		default:
-			if date.Year() == now.Year() {
-				label = date.Format("1月2日")
-			}
-		}
-		if len(data.Days) == 0 || data.Days[len(data.Days)-1].Label != label {
-			data.Days = append(data.Days, articleDay{Label: label})
-		}
-		day := &data.Days[len(data.Days)-1]
-		day.Entries = append(day.Entries, p)
 	}
 
 	id := positiveID(params.Get("article"))
@@ -263,7 +263,11 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 			webError(w, r, err)
 			return
 		}
-		if detail.ID > 0 && (filter.FeedID == 0 || detail.FeedID == filter.FeedID) {
+		inScope := filter.FeedID == 0 || detail.FeedID == filter.FeedID
+		if inScope && filter.View == "pinned" {
+			inScope = slices.ContainsFunc(data.Feeds, func(f feed) bool { return f.ID == detail.FeedID && f.PinPosition > 0 })
+		}
+		if detail.ID > 0 && inScope {
 			data.Selected, data.Article = id, detail
 			data.ArticleHTML = template.HTML(detail.Content) // 正文在写入 SQLite 前经过 HTML 白名单处理。
 		} else {
@@ -288,13 +292,30 @@ func (a *webApp) subscriptions(w http.ResponseWriter, r *http.Request) {
 	case "/subscriptions/import":
 		data.Mode, data.Title = "import", "导入与导出"
 	case "/subscriptions":
+		confirm := r.URL.Query().Get("confirm")
+		data.TimeoutOnly = confirm == "timeouts"
+		for _, f := range data.Feeds {
+			if f.LastError != "" {
+				data.FailedCount++
+				if confirm == "failed" {
+					data.FailedFeeds = append(data.FailedFeeds, f)
+				}
+			}
+		}
+		if data.TimeoutOnly {
+			data.FailedFeeds, err = a.store.timedOutFeeds(r.Context())
+			if err != nil {
+				webError(w, r, err)
+				return
+			}
+		}
+		data.Confirm = len(data.FailedFeeds) > 0
 	default:
 		id := positiveID(r.PathValue("id"))
-		for _, g := range data.Groups {
-			for _, f := range g.Feeds {
-				if f.ID == id {
-					data.Feed = f
-				}
+		for _, f := range data.Feeds {
+			if f.ID == id {
+				data.Feed = f
+				break
 			}
 		}
 		if data.Feed.ID == 0 {
@@ -379,12 +400,11 @@ func (a *webApp) saveFeed(w http.ResponseWriter, r *http.Request, existing bool)
 			return
 		}
 		if existing {
-			for _, g := range data.Groups {
-				for _, saved := range g.Feeds {
-					if saved.ID == f.ID {
-						f.URL, f.Title, f.Total, f.Unread = saved.URL, saved.Title, saved.Total, saved.Unread
-						f.LastChecked, f.LastError, f.LastSuccess = saved.LastChecked, saved.LastError, saved.LastSuccess
-					}
+			for _, saved := range data.Feeds {
+				if saved.ID == f.ID {
+					f.URL, f.Title, f.Total, f.Unread = saved.URL, saved.Title, saved.Total, saved.Unread
+					f.LastChecked, f.LastError, f.LastSuccess = saved.LastChecked, saved.LastError, saved.LastSuccess
+					break
 				}
 			}
 		}
@@ -397,7 +417,7 @@ func (a *webApp) saveFeed(w http.ResponseWriter, r *http.Request, existing bool)
 }
 
 func (a *webApp) deleteFeed(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil || r.PostForm.Get("confirm") != "yes" {
 		http.Error(w, "请先确认删除订阅", http.StatusBadRequest)
 		return
@@ -406,7 +426,109 @@ func (a *webApp) deleteFeed(w http.ResponseWriter, r *http.Request) {
 		webError(w, r, err)
 		return
 	}
-	http.Redirect(w, r, "/subscriptions?notice=deleted", http.StatusSeeOther)
+	http.Redirect(w, r, "/?notice=deleted", http.StatusSeeOther)
+}
+
+func (a *webApp) pinFeed(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "无法读取置顶请求", http.StatusBadRequest)
+		return
+	}
+	id, value := positiveID(r.PathValue("id")), r.PostForm.Get("value")
+	if id == 0 || (value != "0" && value != "1") {
+		http.Error(w, "置顶请求无效", http.StatusBadRequest)
+		return
+	}
+	if err := a.store.setFeedPinned(r.Context(), id, value == "1"); err != nil {
+		webError(w, r, err)
+		return
+	}
+	next := cleanNext(r.PostForm.Get("next"))
+	if next == "" {
+		next = "/"
+	}
+	message := "pinned"
+	if value == "0" {
+		message = "unpinned"
+	}
+	http.Redirect(w, r, withNotice(next, message), http.StatusSeeOther)
+}
+
+func (a *webApp) createPinnedCollection(w http.ResponseWriter, r *http.Request) {
+	err := a.store.createPinnedCollection(r.Context())
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Redirect(w, r, "/subscriptions?notice=pin-required", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		webError(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/?view=pinned&notice=pinned-collection", http.StatusSeeOther)
+}
+
+func (a *webApp) moveFeed(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "无法读取排序请求", http.StatusBadRequest)
+		return
+	}
+	direction := r.PostForm.Get("dir")
+	if direction != "up" && direction != "down" {
+		http.Error(w, "排序方向无效", http.StatusBadRequest)
+		return
+	}
+	if err := a.store.moveFeed(r.Context(), positiveID(r.PathValue("id")), direction); err != nil {
+		webError(w, r, err)
+		return
+	}
+	if r.PostForm.Get("ajax") == "1" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	next := cleanNext(r.PostForm.Get("next"))
+	if next == "" {
+		next = "/subscriptions"
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+func (a *webApp) deleteTimeoutFeeds(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	if err := r.ParseForm(); err != nil || r.PostForm.Get("confirm") != "yes" {
+		http.Error(w, "请先确认删除超时订阅源", http.StatusBadRequest)
+		return
+	}
+	deleted, err := a.store.deleteTimeoutFeeds(r.Context())
+	if err != nil {
+		webError(w, r, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/?notice=timeouts&deleted=%d", deleted), http.StatusSeeOther)
+}
+
+func (a *webApp) deleteFailedFeeds(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	if err := r.ParseForm(); err != nil || r.PostForm.Get("confirm") != "yes" || len(r.PostForm["id"]) == 0 {
+		http.Error(w, "请先确认要删除的失败订阅源", http.StatusBadRequest)
+		return
+	}
+	ids := make([]int64, 0, len(r.PostForm["id"]))
+	for _, raw := range r.PostForm["id"] {
+		id := positiveID(raw)
+		if id == 0 {
+			http.Error(w, "订阅源无效", http.StatusBadRequest)
+			return
+		}
+		ids = append(ids, id)
+	}
+	deleted, err := a.store.deleteFailedFeeds(r.Context(), ids)
+	if err != nil {
+		webError(w, r, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/?notice=failed&deleted=%d", deleted), http.StatusSeeOther)
 }
 
 func (a *webApp) importFeeds(w http.ResponseWriter, r *http.Request) {
@@ -475,11 +597,12 @@ func (a *webApp) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := readFilter(r.PostForm)
-	if err := a.store.enqueue(r.Context(), filter.FeedID); err != nil {
+	if err := a.store.enqueue(r.Context(), filter.FeedID, filter.View == "pinned"); err != nil {
 		webError(w, r, err)
 		return
 	}
 	a.worker.notify()
+	filter.Page, filter.Seed = 1, 0
 	path := readerURL(filter, positiveID(r.PostForm.Get("article")))
 	switch r.PostForm.Get("section") {
 	case "manage":
@@ -516,23 +639,32 @@ func (a *webApp) articleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *webApp) status(w http.ResponseWriter, r *http.Request) {
-	pending, checked, err := a.store.status(r.Context(), time.Now().Unix())
+	pending, checked, hasArticles, err := a.store.status(r.Context(), time.Now().Unix())
 	if err != nil {
 		webError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err = json.NewEncoder(w).Encode(struct {
-		Pending int `json:"pending"`
-		Checked int `json:"checked"`
-	}{pending, checked}); err != nil {
+		Pending     int  `json:"pending"`
+		Checked     int  `json:"checked"`
+		HasArticles bool `json:"has_articles"`
+	}{pending, checked, hasArticles}); err != nil {
 		slog.Debug("刷新状态响应中断", "error", err)
 	}
 }
 
 func (a *webApp) render(w http.ResponseWriter, r *http.Request, data page, status int) {
+	data.CanLogout, _ = r.Context().Value(browserSession{}).(bool)
+	data.CSRF = a.csrfToken(w, r)
+	message := r.URL.Query().Get("notice")
+	data.OpenSidebar = message == "pinned" || message == "unpinned"
+	a.renderTemplate(w, r, "page", data, status)
+}
+
+func (a *webApp) renderTemplate(w http.ResponseWriter, r *http.Request, view string, data any, status int) {
 	var output bytes.Buffer
-	if err := a.views.ExecuteTemplate(&output, "page", data); err != nil {
+	if err := a.views.ExecuteTemplate(&output, view, data); err != nil {
 		webError(w, r, err)
 		return
 	}
@@ -553,9 +685,9 @@ func webError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func readFilter(params url.Values) articleFilter {
-	filter := articleFilter{FeedID: positiveID(params.Get("feed")), Query: trimRunes(params.Get("q"), 120), Page: 1}
+	filter := articleFilter{FeedID: positiveID(params.Get("feed")), Query: trimRunes(params.Get("q"), 120), Page: 1, Seed: positiveID(params.Get("sample"))}
 	switch params.Get("view") {
-	case "unread", "starred":
+	case "unread", "starred", "pinned":
 		filter.View = params.Get("view")
 	}
 	if n, err := strconv.Atoi(params.Get("page")); err == nil && n > 0 {
@@ -577,6 +709,9 @@ func readerURL(filter articleFilter, id int64) string {
 	}
 	if filter.Page > 1 {
 		params.Set("page", strconv.Itoa(filter.Page))
+	}
+	if filter.Seed > 0 {
+		params.Set("sample", strconv.FormatInt(filter.Seed, 10))
 	}
 	if id > 0 {
 		params.Set("article", strconv.FormatInt(id, 10))
@@ -605,7 +740,36 @@ func notice(params url.Values) string {
 		return "订阅设置已保存。"
 	case "deleted":
 		return "订阅已删除。"
+	case "pinned":
+		return "订阅已置顶。"
+	case "unpinned":
+		return "已取消置顶。"
+	case "pinned-collection":
+		return "已生成置顶合集。"
+	case "pin-required":
+		return "请先置顶至少一个订阅源。"
+	case "timeouts":
+		return fmt.Sprintf("已删除 %d 个超时订阅源。", positiveID(params.Get("deleted")))
+	case "failed":
+		return fmt.Sprintf("已删除 %d 个抓取失败的订阅源。", positiveID(params.Get("deleted")))
 	default:
 		return ""
 	}
+}
+
+// cleanNext 只接受站内相对路径，避免开放重定向。
+func cleanNext(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\r\n\\") {
+		return ""
+	}
+	return raw
+}
+
+func withNotice(path, name string) string {
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	return path + separator + "notice=" + name
 }

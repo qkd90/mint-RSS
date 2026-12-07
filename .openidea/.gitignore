@@ -1,0 +1,5 @@
+# Per-user IDE state
+/shelf/
+/changelists.json
+/run.local.toml
+/bin/

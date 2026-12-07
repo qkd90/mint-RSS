@@ -60,6 +60,10 @@ func run() error {
 	if err != nil {
 		return errors.New("MINT_ALLOW_PRIVATE_FEEDS 必须为 true 或 false")
 	}
+	seed, err := strconv.ParseBool(env("MINT_SEED_FEEDS", "true"))
+	if err != nil {
+		return errors.New("MINT_SEED_FEEDS 必须为 true 或 false")
+	}
 	location, err := time.LoadLocation(env("MINT_TIME_ZONE", "Asia/Shanghai"))
 	if err != nil {
 		return fmt.Errorf("读取 MINT_TIME_ZONE: %w", err)
@@ -70,9 +74,24 @@ func run() error {
 	}
 	defer store.db.Close()
 
+	if seed {
+		added, err := store.seedFeeds(ctx, limit)
+		if err != nil {
+			return fmt.Errorf("导入预置订阅: %w", err)
+		}
+		if added != 0 {
+			slog.Info("预置订阅已导入，将在后台刷新", "added", added)
+		}
+	}
+
+	if _, err := store.db.ExecContext(ctx, `
+UPDATE feeds SET next_fetch=0, revision=revision+1, validator_url='', etag='', last_modified=''
+WHERE url IN (?, ?)`, zhihuHotURL, legacyZhihuHotURL); err != nil {
+		return fmt.Errorf("安排知乎热榜刷新: %w", err)
+	}
 	worker := &refresher{
 		store: store, client: feedClient(allowPrivate), interval: interval,
-		wake: make(chan struct{}, 1),
+		wake: make(chan struct{}, 1), zhihuAccessSecret: os.Getenv("MINT_ZHIHU_ACCESS_SECRET"),
 	}
 	app, err := newWebApp(store, worker, limit, location)
 	if err != nil {

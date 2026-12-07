@@ -1,6 +1,7 @@
 services:
   mint-rss:
-    image: mint-rss:local
+    container_name: mint-rss-v1.1
+    image: mint-rss:v1.1
     build: .
     pull_policy: never
     ports:
@@ -10,6 +11,8 @@ services:
       MINT_REFRESH_INTERVAL: "${MINT_REFRESH_INTERVAL:-30m}"
       MINT_DEFAULT_FETCH_LIMIT: "${MINT_DEFAULT_FETCH_LIMIT:-100}"
       MINT_ALLOW_PRIVATE_FEEDS: "${MINT_ALLOW_PRIVATE_FEEDS:-false}"
+      MINT_SEED_FEEDS: "${MINT_SEED_FEEDS:-true}"
+      MINT_ZHIHU_ACCESS_SECRET: "${MINT_ZHIHU_ACCESS_SECRET:-}"
       MINT_USER: "${MINT_USER:-mint}"
       MINT_PASSWORD: "${MINT_PASSWORD:-}"
     volumes:

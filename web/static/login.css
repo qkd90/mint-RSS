@@ -1,0 +1,195 @@
+/* Hallmark · shape: app screen · genre: editorial · theme: Editorial (Mint RSS) · nav: wordmark · signature: cropped RSS radii at the edge of the ink-green cover · states: idle, submitting, error, disabled configuration · posture: committed · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V4 · weakest: E, the cover mark stops at its pane and yields to the form on phones */
+
+.login-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  max-width: var(--shell-width);
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  background: var(--color-paper);
+}
+
+.login-brand {
+  position: relative;
+  display: grid;
+  align-items: start;
+  isolation: isolate;
+  padding: var(--space-2xl);
+  overflow: clip;
+  background: var(--color-rail);
+  color: var(--color-rail-ink);
+}
+
+.login-wordmark {
+  position: relative;
+  z-index: var(--z-base);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+  font-size: 3.5rem;
+  font-variation-settings: "wdth" 78, "opsz" 64;
+  font-weight: var(--display-weight);
+  letter-spacing: -0.035em;
+  line-height: 1.05;
+}
+
+.login-wordmark .brand-mark {
+  width: 52px;
+  height: 52px;
+}
+
+.login-wordmark .icon {
+  font-size: 29px;
+}
+
+.login-signal {
+  position: absolute;
+  inset: auto auto 0 0;
+  width: min(100%, 600px);
+  aspect-ratio: 1.12;
+  pointer-events: none;
+}
+
+.login-signal span {
+  position: absolute;
+  inset: auto auto 0 0;
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid var(--color-rail-rule);
+  border-start-end-radius: 100%;
+  border-block-end: 0;
+  border-inline-start: 0;
+}
+
+.login-signal span:nth-child(2) {
+  width: 75%;
+  border-color: var(--color-rail-muted);
+}
+
+.login-signal span:nth-child(3) {
+  width: 50%;
+  border-color: var(--color-lime);
+}
+
+.login-main {
+  display: grid;
+  place-items: center;
+  padding: var(--space-2xl);
+}
+
+.login-box {
+  width: min(100%, 416px);
+  min-width: 0;
+  padding-block-start: var(--space-lg);
+  border-block-start: var(--rule-heavy) solid var(--color-rail);
+}
+
+.login-box h1 {
+  max-width: none;
+  font-size: 2.5rem;
+  line-height: 1.18;
+}
+
+.login-intro {
+  margin-block: var(--space-sm) var(--space-xl);
+  color: var(--color-muted);
+}
+
+.login-form {
+  display: grid;
+  gap: 20px;
+}
+
+.login-form .form-error {
+  margin: 0;
+}
+
+.login-form .field input {
+  min-height: 48px;
+}
+
+.login-password {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  background: var(--color-paper);
+  border: 1px solid var(--color-rule-2);
+}
+
+.login-password:has(input[aria-invalid="true"]) {
+  border-color: var(--color-error);
+}
+
+.login-form .login-password input {
+  min-height: 46px;
+  border: 0;
+}
+
+.login-form .password-toggle {
+  width: 46px;
+  min-height: 46px;
+  color: var(--color-muted);
+  outline-offset: -3px;
+}
+
+.password-toggle .i-eye::before {
+  content: "\e0ba";
+}
+
+.password-toggle[aria-pressed="true"] .i-eye::before {
+  content: "\e0bb";
+}
+
+.login-submit, .login-entry {
+  min-height: 48px;
+}
+
+.login-remember {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  width: fit-content;
+  min-height: 36px;
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+
+.login-remember input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+
+.login-submit {
+  margin-top: var(--space-2xs);
+}
+
+.login-entry {
+  min-width: 126px;
+}
+
+.login-intro code {
+  font-family: var(--font-code);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 60rem) {
+  .login-brand, .login-main { padding: var(--space-xl); }
+  .login-wordmark { font-size: 2.7rem; }
+}
+
+@media (max-width: 42rem) {
+  .login-screen { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .login-brand { padding: var(--space-md) var(--space-lg); }
+  .login-wordmark { gap: var(--space-sm); font-size: var(--text-2xl); }
+  .login-wordmark .brand-mark { width: 38px; height: 38px; }
+  .login-wordmark .icon { font-size: 22px; }
+  .login-signal { display: none; }
+  .login-main { align-items: start; padding: var(--space-2xl) var(--space-lg) var(--space-xl); }
+  .login-box h1 { font-size: var(--text-3xl); }
+  .login-intro { margin-block-end: var(--space-lg); }
+}

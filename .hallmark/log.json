@@ -7,6 +7,32 @@
   "theme": "editorial",
   "genre": "editorial",
   "axes": "light/display-condensed/chromatic-green",
+  "nav": "Mint RSS wordmark",
+  "signature": "cropped RSS radii against the ink-green cover",
+  "imagery": "the RSS mark redrawn with CSS geometry",
+  "entry": "sign in to the reader",
+  "waived": [],
+  "prompt": "为 Mint RSS 新增登录页",
+  "finishReview": {
+   "method": "in-thread",
+   "viewports": [
+    375,
+    1280,
+    1440,
+    1920
+   ],
+   "floorFailures": 0,
+   "reflexFindings": 0
+  }
+ },
+ {
+  "date": "2026-12-02",
+  "mode": "build",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "editorial",
+  "genre": "editorial",
+  "axes": "light/display-condensed/chromatic-green",
   "nav": "ink-green subscription rail, top bar search and add control",
   "footer": "local refresh status and management links",
   "imagery": "article media supplied by the subscribed feeds",
