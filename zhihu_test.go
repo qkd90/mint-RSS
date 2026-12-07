@@ -28,7 +28,7 @@ func TestZhihuAnswerRSS(t *testing.T) {
 	if _, err := s.addFeeds(ctx, []feed{{URL: zhihuHotURL, Name: "知乎热榜", Limit: 2}}); err != nil {
 		t.Fatal(err)
 	}
-	targets, err := s.due(ctx, 10, 1)
+	targets, err := s.due(ctx, 1)
 	if err != nil || len(targets) != 1 {
 		t.Fatalf("无法安排热榜抓取 %v %v", targets, err)
 	}
@@ -49,7 +49,7 @@ func TestZhihuAnswerRSS(t *testing.T) {
 	if len(entries) != 2 || !strings.Contains(entries[0].Content, "查看 7 条回答") {
 		t.Fatalf("没有问题链接及可用回答数 %+v", entries)
 	}
-	quota, answerCalls := 2, 0
+	quota, answerCalls := 1, 0
 	client := &http.Client{Transport: zhihuTestTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "developer.zhihu.com" || r.Method != http.MethodGet ||
 			r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("X-Request-Timestamp") == "" {
@@ -64,26 +64,18 @@ func TestZhihuAnswerRSS(t *testing.T) {
 			body = fmt.Sprintf(`{"Code":0,"Data":[{"APIID":"question_discovery","RemainingQuota":%d}]}`, quota)
 		case "/api/v1/content/question_answers":
 			answerCalls++
-			if r.URL.Query().Get("QuestionUrl") != question || r.URL.Query().Get("Limit") != "20" {
+			if r.URL.Query().Get("QuestionUrl") != question || r.URL.Query().Get("Limit") != "20" || r.URL.Query().Has("Offset") {
 				t.Fatalf("问题回答请求异常 %s", r.URL)
 			}
-			switch r.URL.Query().Get("Offset") {
-			case "0":
-				body = `{"Code":0,"Data":{"Items":[
+			body = `{"Code":0,"Data":{"Items":[
 {"ContentType":"answer","Url":"http://zhihu.com/question/123/answer/456/?utm_source=test#source","Summary":"可阅读的回答 <script>test()</script>"},
 {"ContentType":"answer","Url":"` + answer + `","Summary":"重复"},
 {"ContentType":"answer","Url":"https://example.invalid/question/123/answer/457","Summary":"其他网站"},
-{"ContentType":"answer","Url":"https://www.zhihu.com/question/124/answer/457","Summary":"其他问题"}],
+{"ContentType":"answer","Url":"https://www.zhihu.com/question/124/answer/457","Summary":"其他问题"},
+{"ContentType":"answer","Url":"` + question + `/answer/457","Summary":"第二条回答"},
+{"ContentType":"answer","Url":"` + question + `/answer/458","Summary":"第三条回答"},
+{"ContentType":"answer","Url":"` + question + `/answer/459","Summary":"第四条回答"}],
 "Paging":{"IsEnd":false,"NextOffset":20}}}`
-			case "20":
-				var items []string
-				for id := 457; id <= 463; id++ {
-					items = append(items, fmt.Sprintf(`{"ContentType":"answer","Url":"%s/answer/%d","Summary":"摘要 %d"}`, question, id, id))
-				}
-				body = `{"Code":0,"Data":{"Items":[` + strings.Join(items, ",") + `],"Paging":{"IsEnd":true}}}`
-			default:
-				t.Fatalf("未沿用知乎返回的分页位置 %q", r.URL.Query().Get("Offset"))
-			}
 		default:
 			t.Fatalf("意外的知乎请求路径 %s", r.URL.Path)
 		}
@@ -91,19 +83,19 @@ func TestZhihuAnswerRSS(t *testing.T) {
 	})}
 	worker := &refresher{store: s, client: client, zhihuAccessSecret: secret}
 	worker.enrichZhihuAnswers(ctx, target, entries)
-	if answerCalls != 2 || strings.Count(entries[0].Content, `href="`+question+`/answer/`) != zhihuAnswerLimit ||
+	if answerCalls != 1 || strings.Count(entries[0].Content, `href="`+question+`/answer/`) != 3 ||
 		!strings.Contains(entries[0].Content, `href="`+answer+`"`) || !strings.Contains(entries[0].Content, "可阅读的回答") ||
 		strings.Contains(entries[0].Content, "<script>") || strings.Contains(entries[0].Content, "example.invalid") ||
-		strings.Contains(entries[0].Content, "其他问题") || strings.Contains(entries[0].Content, "摘要 463") || strings.Contains(entries[1].Content, zhihuAnswerHeader) {
+		strings.Contains(entries[0].Content, "其他问题") || strings.Contains(entries[0].Content, "第四条回答") || strings.Contains(entries[1].Content, zhihuAnswerHeader) {
 		t.Fatalf("额度、回答链接或摘要处理异常 %+v", entries)
 	}
-	if err := s.saveFetch(ctx, target, fetchResult{Entries: entries}, 10, 60); err != nil {
+	if err := s.saveFetch(ctx, target, fetchResult{Entries: entries}, 10); err != nil {
 		t.Fatal(err)
 	}
 	quota = 0
 	refreshed := collectEntries(parsed, base, target.Limit)
 	worker.enrichZhihuAnswers(ctx, target, refreshed)
-	if refreshed[0].Content != entries[0].Content || answerCalls != 2 {
+	if refreshed[0].Content != entries[0].Content || answerCalls != 1 {
 		t.Fatal("可用额度为零时没有复用已保存的回答")
 	}
 	app, err := newWebApp(s, worker, 2, time.UTC)
@@ -130,10 +122,10 @@ func TestZhihuAnswerRSS(t *testing.T) {
 		!strings.Contains(rss.Items[0].Description, answer) {
 		t.Fatalf("RSS 未提供有效的回答条目 %+v，%v", rss, err)
 	}
-	if err := s.saveFetch(ctx, target, fetchResult{Entries: entries[1:]}, 60, 120); err != nil {
+	if err := s.saveFetch(ctx, target, fetchResult{Entries: entries[1:]}, 60); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.saveFetch(ctx, target, fetchResult{Error: "连接订阅源超时"}, 120, 180); err != nil {
+	if err := s.saveFetch(ctx, target, fetchResult{Error: "连接订阅源超时"}, 120); err != nil {
 		t.Fatal(err)
 	}
 	response = httptest.NewRecorder()
@@ -145,5 +137,23 @@ func TestZhihuAnswerRSS(t *testing.T) {
 	var archived int
 	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM articles WHERE feed_id=?", target.ID).Scan(&archived); err != nil || archived != 2 {
 		t.Fatalf("更新榜单后归档条目异常 %d, %v", archived, err)
+	}
+}
+
+func TestZhihuLoginURL(t *testing.T) {
+	const signIn = "https://www.zhihu.com/signin?next=%2Fquestion%2F123"
+	for article, want := range map[string]string{
+		"https://www.zhihu.com/question/123":                  signIn,
+		"http://zhihu.com/question/123/?utm_source=rss":       signIn,
+		"https://www.zhihu.com/question/123/answer/456":       "",
+		"https://www.zhihu.com/question/0":                    "",
+		"https://www.zhihu.com/question/123%2F%2Fexample.org": "",
+		"https://www.zhihu.com@example.org/question/123":      "",
+		"https://www.zhihu.com.example.org/question/123":      "",
+		"https://example.org/question/123":                    "",
+	} {
+		if got := zhihuLoginURL(article); got != want {
+			t.Errorf("zhihuLoginURL(%q) = %q, want %q", article, got, want)
+		}
 	}
 }

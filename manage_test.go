@@ -175,7 +175,7 @@ func TestMoveFeedEndpointRedirects(t *testing.T) {
 	if err != nil || len(feeds) != 2 {
 		t.Fatalf("订阅列表 %+v, %v", feeds, err)
 	}
-	app, err := newWebApp(s, &refresher{store: s, interval: 30 * time.Minute, wake: make(chan struct{}, 1)}, 10, time.UTC)
+	app, err := newWebApp(s, &refresher{store: s, wake: make(chan struct{}, 1)}, 10, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestDeleteTimeoutFeeds(t *testing.T) {
 	if err != nil || len(timedOut) != 2 {
 		t.Fatalf("超时订阅 %v, %v", feedLabels(timedOut), err)
 	}
-	app, err := newWebApp(s, &refresher{store: s, interval: 30 * time.Minute, wake: make(chan struct{}, 1)}, 10, time.UTC)
+	app, err := newWebApp(s, &refresher{store: s, wake: make(chan struct{}, 1)}, 10, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ INSERT INTO articles(feed_id,entry_key,title,url,author,summary,content,image,pu
 SELECT id,'test','文章','','','','','',0,1,1 FROM feeds WHERE name='gone';`); err != nil {
 		t.Fatal(err)
 	}
-	app, err := newWebApp(s, &refresher{store: s, interval: time.Minute}, 10, time.UTC)
+	app, err := newWebApp(s, &refresher{store: s}, 10, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +339,7 @@ func TestDeleteFeedReturnsToAllArticles(t *testing.T) {
 	if err != nil || len(feeds) != 2 {
 		t.Fatalf("订阅列表 %+v, %v", feeds, err)
 	}
-	app, err := newWebApp(s, &refresher{store: s, interval: 30 * time.Minute, wake: make(chan struct{}, 1)}, 10, time.UTC)
+	app, err := newWebApp(s, &refresher{store: s, wake: make(chan struct{}, 1)}, 10, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestSidebarFeedMenuMarkup(t *testing.T) {
 	if _, err := s.addFeeds(ctx, []feed{{URL: "https://example.com/a", Name: "A", Group: "个人博客", Limit: 10}}); err != nil {
 		t.Fatal(err)
 	}
-	app, err := newWebApp(s, &refresher{store: s, interval: 30 * time.Minute, wake: make(chan struct{}, 1)}, 10, time.UTC)
+	app, err := newWebApp(s, &refresher{store: s, wake: make(chan struct{}, 1)}, 10, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestSidebarFeedMenuMarkup(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
 	page := response.Body.String()
-	for _, term := range []string{"feed-menu", `data-feed-id="1"`, "group-toggle", `data-group="个人博客"`, `aria-expanded="true"`, "data-csrf="} {
+	for _, term := range []string{"feed-menu", `data-feed-id="1"`, "group-toggle", `class="side-group is-collapsed" data-group="个人博客"`, `aria-expanded="false"`, "data-csrf="} {
 		if !strings.Contains(page, term) {
 			t.Errorf("首页缺少 %q", term)
 		}
@@ -395,18 +395,18 @@ func TestPinnedCollectionTracksSubscriptions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	targets, err := s.due(ctx, 1, 3)
+	targets, err := s.due(ctx, 3)
 	if err != nil || len(targets) != 3 {
 		t.Fatalf("订阅未进入抓取队列 %v，%v", targets, err)
 	}
 	for i, target := range targets {
 		entries := []entry{{Key: "sample", Title: fmt.Sprintf("合集测试文章 %d", i+1), Content: fmt.Sprintf("正文 %d", i+1)}}
-		err := s.saveFetch(ctx, target, fetchResult{Entries: entries}, 1, time.Now().Add(time.Hour).Unix())
+		err := s.saveFetch(ctx, target, fetchResult{Entries: entries}, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	app, err := newWebApp(s, &refresher{interval: time.Minute}, 10, time.UTC)
+	app, err := newWebApp(s, &refresher{}, 10, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestPinnedCollectionTracksSubscriptions(t *testing.T) {
 		t.Fatal("合集应展示所有置顶源的文章，并限制详情访问范围")
 	}
 	post("/refresh", url.Values{"view": {"pinned"}}, collection+"&notice=refresh")
-	due, err := s.due(ctx, time.Now().Unix(), 3)
+	due, err := s.due(ctx, 3)
 	if err != nil || len(due) != 2 || due[0].ID != 1 || due[1].ID != 3 {
 		t.Fatalf("合集刷新应仅排队置顶源 %+v，%v", due, err)
 	}

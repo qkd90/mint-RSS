@@ -19,7 +19,7 @@ func TestBrowserLoginAndLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.db.Close() })
-	app, err := newWebApp(s, &refresher{interval: 30 * time.Minute}, 100, time.UTC)
+	app, err := newWebApp(s, &refresher{}, 100, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestBrowserLoginAndLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = reopened
-	app, err = newWebApp(s, &refresher{interval: 30 * time.Minute}, 100, time.UTC)
+	app, err = newWebApp(s, &refresher{}, 100, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}

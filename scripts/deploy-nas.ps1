@@ -65,19 +65,35 @@ function Get-NasDocker([ValidateSet('projects', 'ps', 'images')][string]$Query) 
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.StandardOutputEncoding = $utf8
-    $process = [Diagnostics.Process]::Start($info)
-    try {
-        $process.StandardInput.Write("Content-Length: $($request.Length)`r`n`r`n$request")
-        $process.StandardInput.Close()
-        $read = $process.StandardOutput.ReadToEndAsync()
-        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw "读取极空间 Docker 状态超时 $Query" }
-        $frame = $read.GetAwaiter().GetResult() -split '\r?\n\r?\n', 2
-        if ($process.ExitCode -ne 0 -or $frame.Count -ne 2) { throw "无法读取极空间 Docker 状态 $Query" }
-        $response = ConvertFrom-Json -InputObject $frame[1]
-        if ($response.error -or $response.result.isError) { throw "极空间查询失败 $Query $($response.result.content[0].text)" }
-        foreach ($item in (ConvertFrom-Json -InputObject $response.result.content[0].text)) { $item }
-    } finally {
-        $process.Dispose()
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            $process.StandardInput.Write("Content-Length: $($request.Length)`r`n`r`n$request")
+            $process.StandardInput.Close()
+            $read = $process.StandardOutput.ReadToEndAsync()
+            if (-not $process.WaitForExit(15000)) {
+                $process.Kill()
+                $reason = '读取极空间 Docker 状态超时'
+            } else {
+                $frame = $read.GetAwaiter().GetResult() -split '\r?\n\r?\n', 2
+                if ($process.ExitCode -ne 0 -or $frame.Count -ne 2) { throw "无法读取极空间 Docker 状态 $Query" }
+                $response = ConvertFrom-Json -InputObject $frame[1]
+                if ($response.error) { throw "极空间查询失败 $Query $($response.error.message)" }
+                if (-not $response.result.isError) {
+                    foreach ($item in (ConvertFrom-Json -InputObject $response.result.content[0].text)) { $item }
+                    return
+                }
+                $reason = $response.result.content[0].text
+                if ($reason -notmatch '本地代理.+没有响应|context deadline exceeded|i/o timeout|connection refused|actively refused') {
+                    throw "极空间查询失败 $Query $reason"
+                }
+            }
+        } finally {
+            $process.Dispose()
+        }
+        if ($attempt -eq 3) { throw "极空间查询连续失败 $Query $reason" }
+        Write-Warning "极空间查询 $Query 暂时失败，${attempt} 秒后重试"
+        Start-Sleep -Seconds $attempt
     }
 }
 
@@ -171,7 +187,6 @@ try {
     } else {
         $compose = [IO.File]::ReadAllText((Join-Path $root 'compose.yaml'))
         $compose = $compose -creplace '(?m)^    build: \.\r?\n', ''
-        $compose = $compose.Replace('${MINT_HTTP_PORT:-8080}', '${MINT_HTTP_PORT:-3033}')
     }
     $services = [regex]::Matches($compose, '(?m)^(?<indent> +)mint-rss:[ \t]*(?:#[^\r\n]*)?\r?\n(?:^\k<indent> [^\r\n]*(?:\r?\n|\z)|^[ \t]*(?:#[^\r\n]*)?\r?\n)*')
     if ($services.Count -ne 1) { throw 'Compose 中应有一个 mint-rss 服务' }
@@ -212,7 +227,11 @@ try {
     $mode = if ($Reset) { '清除项目容器、网络、数据卷与旧镜像后重装' } else { '更新项目并清理旧容器与旧镜像' }
     Write-Host "==> $mode，当前镜像 $previousImage，项目容器 $($owned.Count) 个"
     if ($image) { Write-Host "==> 目标镜像 $image" }
-    if ($Plan) { return }
+    $imagesOnNas = @(Get-NasDocker images)
+    if ($Plan) {
+        Write-Host "==> 已读取极空间镜像列表（$($imagesOnNas.Count) 个）"
+        if (-not $archiveFile) { return }
+    }
 
     $nameReplacement = '${prefix}' + $containerName
     $imageReplacement = '${indent}${key}${quote}' + $image + '${quote}'
@@ -239,9 +258,12 @@ try {
     if ($config.os -cne 'linux' -or $config.architecture -cne 'amd64') { throw '一键部署使用 linux/amd64 镜像包' }
 
     $imageId = "sha256:$digest"
-    $imagesOnNas = @(Get-NasDocker images)
     $existingImage = $imagesOnNas | Where-Object { $_.RepoTags -ccontains $image } | Select-Object -First 1
     if ($existingImage -and $existingImage.Id -cne $imageId) { throw "极空间上已有内容不同的同版本镜像 $image，请递增版本后打包" }
+    if ($Plan) {
+        Write-Host "==> 镜像包 $($archiveFile.Name) 校验通过"
+        return
+    }
 
     $archiveHash = (Get-FileHash -LiteralPath $archiveFile.FullName -Algorithm SHA256).Hash
     $archiveName = $archiveFile.Name

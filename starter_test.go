@@ -86,7 +86,7 @@ func TestZhihuHotUpgradePreservesArticlesAndSettings(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO app_settings(key, value) VALUES ('starter_feeds_v1', 'imported')`); err != nil {
 		t.Fatal(err)
 	}
-	before, err := s.due(ctx, 10, 1)
+	before, err := s.due(ctx, 1)
 	if err != nil || len(before) != 1 {
 		t.Fatalf("旧订阅查询异常 %+v，%v", before, err)
 	}
@@ -98,7 +98,7 @@ func TestZhihuHotUpgradePreservesArticlesAndSettings(t *testing.T) {
 	legacy := &gofeed.Feed{Link: zhihuHotURL, Items: []*gofeed.Item{{GUID: link, Link: link, Title: "原题"}}}
 	if err := s.saveFetch(ctx, before[0], fetchResult{
 		ValidatorURL: legacyZhihuHotURL, ETag: `"legacy"`, Entries: collectEntries(legacy, base, 3),
-	}, 10, 60); err != nil {
+	}, 10); err != nil {
 		t.Fatal(err)
 	}
 	articles, total, _, err := s.articles(ctx, articleFilter{Page: 1})
@@ -119,7 +119,7 @@ func TestZhihuHotUpgradePreservesArticlesAndSettings(t *testing.T) {
 		after[0].Limit != 3 || after[0].Name != "我的知乎" || after[0].Group != "自定义" {
 		t.Fatalf("订阅设置变化 %+v，%v", after, err)
 	}
-	updated, err := s.due(ctx, 10, 1)
+	updated, err := s.due(ctx, 1)
 	if err != nil || len(updated) != 1 || updated[0].ETag != "" || updated[0].ValidatorURL != "" ||
 		updated[0].Revision <= before[0].Revision {
 		t.Fatalf("换源后的抓取状态异常 %+v，%v", updated, err)
@@ -128,7 +128,7 @@ func TestZhihuHotUpgradePreservesArticlesAndSettings(t *testing.T) {
 	if err != nil || len(parsed.Items) != 1 {
 		t.Fatalf("直连热榜解析异常，%v", err)
 	}
-	if err := s.saveFetch(ctx, updated[0], fetchResult{Entries: collectEntries(parsed, base, 3)}, 11, 71); err != nil {
+	if err := s.saveFetch(ctx, updated[0], fetchResult{Entries: collectEntries(parsed, base, 3)}, 11); err != nil {
 		t.Fatal(err)
 	}
 	current, total, _, err := s.articles(ctx, articleFilter{Page: 1})

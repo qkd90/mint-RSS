@@ -40,7 +40,6 @@ var (
 type refresher struct {
 	store             *store
 	client            *http.Client
-	interval          time.Duration
 	wake              chan struct{}
 	zhihuAccessSecret string
 	zhihuQuotaMu      sync.Mutex
@@ -54,12 +53,18 @@ func (r *refresher) notify() {
 }
 
 func (r *refresher) run(ctx context.Context) {
-	tick := time.NewTicker(10 * time.Second)
-	defer tick.Stop()
 	for ctx.Err() == nil {
-		targets, err := r.store.due(ctx, time.Now().Unix(), 4)
-		if err != nil && ctx.Err() == nil {
+		targets, err := r.store.due(ctx, 4)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			slog.Error("读取待抓取订阅失败", "error", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Second):
+			}
+			continue
 		}
 		var batch sync.WaitGroup
 		for _, target := range targets {
@@ -76,12 +81,7 @@ func (r *refresher) run(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				now := time.Now()
-				next := now.Add(r.interval)
-				if result.RetryAt.After(next) {
-					next = result.RetryAt
-				}
-				if err := r.store.saveFetch(ctx, target, result, now.Unix(), next.Unix()); err != nil && ctx.Err() == nil {
+				if err := r.store.saveFetch(ctx, target, result, time.Now().Unix()); err != nil && ctx.Err() == nil {
 					slog.Error("保存抓取结果失败", "feed_id", target.ID, "error", err)
 					// 数据库持续出错时避免不断请求上游。
 					select {
@@ -97,7 +97,6 @@ func (r *refresher) run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
-		case <-tick.C:
 		case <-r.wake:
 		}
 	}
@@ -258,20 +257,7 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 		return fetchResult{Unchanged: true}
 	}
 	if response.StatusCode != http.StatusOK {
-		result := fetchResult{Error: fmt.Sprintf("源站返回 HTTP %d", response.StatusCode)}
-		if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
-			now := time.Now()
-			value := response.Header.Get("Retry-After")
-			if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds > 0 {
-				result.RetryAt = now.Add(time.Duration(min(seconds, 86400)) * time.Second)
-			} else if date, err := http.ParseTime(value); err == nil && date.After(now) {
-				result.RetryAt = date
-				if ceiling := now.Add(24 * time.Hour); date.After(ceiling) {
-					result.RetryAt = ceiling
-				}
-			}
-		}
-		return result
+		return fetchResult{Error: fmt.Sprintf("源站返回 HTTP %d", response.StatusCode)}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxFeedBytes+1))
 	if err != nil {

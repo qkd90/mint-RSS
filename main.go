@@ -16,13 +16,14 @@ import (
 )
 
 const (
+	defaultListenAddr = ":38471"
 	defaultFetchLimit = 100
 	maxFetchLimit     = 1000
 )
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
-		_, port, err := net.SplitHostPort(env("MINT_LISTEN", ":8080"))
+		_, port, err := net.SplitHostPort(env("MINT_LISTEN", defaultListenAddr))
 		if err == nil {
 			client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
 			var response *http.Response
@@ -52,10 +53,6 @@ func run() error {
 	if err != nil || limit < 1 || limit > maxFetchLimit {
 		return fmt.Errorf("MINT_DEFAULT_FETCH_LIMIT 必须为 1–%d", maxFetchLimit)
 	}
-	interval, err := time.ParseDuration(env("MINT_REFRESH_INTERVAL", "30m"))
-	if err != nil || interval < time.Minute {
-		return errors.New("MINT_REFRESH_INTERVAL 必须为至少 1m 的时间间隔")
-	}
 	allowPrivate, err := strconv.ParseBool(env("MINT_ALLOW_PRIVATE_FEEDS", "false"))
 	if err != nil {
 		return errors.New("MINT_ALLOW_PRIVATE_FEEDS 必须为 true 或 false")
@@ -84,13 +81,8 @@ func run() error {
 		}
 	}
 
-	if _, err := store.db.ExecContext(ctx, `
-UPDATE feeds SET next_fetch=0, revision=revision+1, validator_url='', etag='', last_modified=''
-WHERE url IN (?, ?)`, zhihuHotURL, legacyZhihuHotURL); err != nil {
-		return fmt.Errorf("安排知乎热榜刷新: %w", err)
-	}
 	worker := &refresher{
-		store: store, client: feedClient(allowPrivate), interval: interval,
+		store: store, client: feedClient(allowPrivate),
 		wake: make(chan struct{}, 1), zhihuAccessSecret: os.Getenv("MINT_ZHIHU_ACCESS_SECRET"),
 	}
 	app, err := newWebApp(store, worker, limit, location)
@@ -98,7 +90,7 @@ WHERE url IN (?, ?)`, zhihuHotURL, legacyZhihuHotURL); err != nil {
 		return err
 	}
 	server := &http.Server{
-		Addr: env("MINT_LISTEN", ":8080"), Handler: app.routes(env("MINT_USER", "mint"), os.Getenv("MINT_PASSWORD")),
+		Addr: env("MINT_LISTEN", defaultListenAddr), Handler: app.routes(env("MINT_USER", "mint"), os.Getenv("MINT_PASSWORD")),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 45 * time.Second, IdleTimeout: time.Minute,
 		MaxHeaderBytes: 64 << 10,

@@ -1,6 +1,6 @@
 {{define "page"}}
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN"{{if .NextBatchURL}} class="has-next-batch"{{end}}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,8 +8,8 @@
   <meta name="theme-color" content="#123e31">
   <title>{{.Title}} | Mint RSS</title>
   <link rel="icon" href="/assets/mint.png" type="image/png">
-  <link rel="stylesheet" href="/assets/app.css?v=5">
-  <script src="/assets/app.js?v=5" defer></script>
+  <link rel="stylesheet" href="/assets/app.css?v=7">
+  <script src="/assets/app.js?v=7" defer></script>
 </head>
 <body data-pending="{{.Pending}}" data-last-check="{{.LastCheck}}" data-page="{{.Mode}}" data-csrf="{{.CSRF}}"{{if and (eq .Mode "reader") (not .Total) (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}} data-first-articles="true"{{end}}>
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -90,17 +90,18 @@
     <li><a class="side-link" href="/" {{if and (eq .Mode "reader") (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-news" aria-hidden="true"></span><span>全部文章</span></a></li>
     <li><a class="side-link" href="/?view=unread" {{if and (eq .Mode "reader") (eq .Filter.View "unread") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-inbox" aria-hidden="true"></span><span>未读</span>{{if .Unread}}<span class="side-number">{{.Unread}}</span>{{end}}</a></li>
     <li><a class="side-link" href="/?view=starred" {{if and (eq .Mode "reader") (eq .Filter.View "starred") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-star" aria-hidden="true"></span><span>收藏</span>{{if .Starred}}<span class="side-number">{{.Starred}}</span>{{end}}</a></li>
+    <li><a class="side-link" href="/?view=recent" {{if and (eq .Mode "reader") (eq .Filter.View "recent") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-clock" aria-hidden="true"></span><span>最近浏览</span></a></li>
     {{if .PinnedCollection}}<li><a class="side-link" href="/?view=pinned" {{if and (eq .Mode "reader") (eq .Filter.View "pinned") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-book" aria-hidden="true"></span><span>置顶合集</span></a></li>{{end}}
   </ul>
   <div class="subscription-nav">
     <div class="side-heading"><span>订阅源</span><a href="/subscriptions/new" class="side-plus" aria-label="添加订阅" title="添加订阅"><span class="icon i-plus" aria-hidden="true"></span></a></div>
     {{range .Groups}}
-      <div class="side-group"{{if .Pinned}} data-pinned-group{{else if .Name}} data-group="{{.Name}}"{{end}}>
+      <div class="side-group{{if not .Pinned}} is-collapsed{{end}}"{{if .Pinned}} data-pinned-group{{else}} data-group="{{.Name}}"{{end}}>
         {{if .Pinned}}
         <div class="group-name"><span class="icon i-folder" aria-hidden="true"></span><span>置顶</span></div>
-        {{else if .Name}}
-        <button class="group-name group-toggle" type="button" aria-expanded="true" title="{{.Name}}">
-          <span class="icon i-folder" aria-hidden="true"></span><span class="group-label">{{.Name}}</span><span class="group-caret" aria-hidden="true"></span>
+        {{else}}
+        <button class="group-name group-toggle" type="button" aria-expanded="false" title="{{or .Name "未分组"}}">
+          <span class="icon i-folder" aria-hidden="true"></span><span class="group-label">{{or .Name "未分组"}}</span><span class="group-caret" aria-hidden="true"></span>
         </button>
         {{end}}
         <ul class="nav-items">
@@ -137,8 +138,7 @@
   <div class="sync-info" aria-live="polite">
     <span class="icon i-clock" aria-hidden="true"></span>
     <div>
-      <span class="sync-label" data-sync-label>{{if .Pending}}正在刷新 {{.Pending}} 个订阅{{else}}每 {{.Interval}}自动刷新{{end}}</span>
-      <span class="sync-detail" data-sync-interval hidden>每 {{.Interval}}自动刷新</span>
+      <span class="sync-label" data-sync-label>{{if .Pending}}正在刷新 {{.Pending}} 个订阅{{else}}手动刷新{{end}}</span>
       {{if .LastCheck}}<span class="sync-detail">最近检查 {{clock .LastCheck}}</span>{{end}}
     </div>
   </div>
@@ -151,6 +151,7 @@
   {{if .Query}}<input type="hidden" name="q" value="{{.Query}}">{{end}}
   {{if gt .Page 1}}<input type="hidden" name="page" value="{{.Page}}">{{end}}
   {{if .Seed}}<input type="hidden" name="sample" value="{{.Seed}}">{{end}}
+  {{if .Batch}}<input type="hidden" name="batch" value="{{.Batch}}">{{end}}
 {{end}}
 
 {{define "csrf-field"}}<input type="hidden" name="csrf" value="{{.}}">{{end}}

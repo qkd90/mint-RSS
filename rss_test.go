@@ -50,7 +50,7 @@ func TestImportRefreshAndLimit(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	worker := &refresher{store: s, client: feedClient(true), interval: 30 * time.Minute, wake: make(chan struct{}, 1)}
+	worker := &refresher{store: s, client: feedClient(true), wake: make(chan struct{}, 1)}
 	app, err := newWebApp(s, worker, 2, time.UTC)
 	if err != nil {
 		t.Fatal(err)
@@ -93,9 +93,9 @@ func TestImportRefreshAndLimit(t *testing.T) {
 	}
 	f := feeds[0]
 
-	now := time.Now()
+	now := time.Now().Add(-time.Hour)
 	nextTarget := func() fetchTarget {
-		targets, err := s.due(ctx, now.Unix(), 4)
+		targets, err := s.due(ctx, 4)
 		if err != nil || len(targets) != 1 {
 			t.Fatalf("待刷新订阅 %+v，%v", targets, err)
 		}
@@ -105,7 +105,7 @@ func TestImportRefreshAndLimit(t *testing.T) {
 		if result.Error != "" {
 			t.Fatalf("抓取失败：%s", result.Error)
 		}
-		if err := s.saveFetch(ctx, target, result, now.Unix(), now.Add(30*time.Minute).Unix()); err != nil {
+		if err := s.saveFetch(ctx, target, result, now.Unix()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -114,6 +114,9 @@ func TestImportRefreshAndLimit(t *testing.T) {
 		t.Fatalf("默认客户端应限制局域网订阅，实际 %+v", blocked)
 	}
 	save(target, fetch(ctx, worker.client, target))
+	if targets, err := s.due(ctx, 4); err != nil || len(targets) != 0 {
+		t.Fatalf("过去的抓取时间不应触发自动刷新 %+v，%v", targets, err)
+	}
 	articles, total, _, err := s.articles(ctx, articleFilter{Page: 1})
 	byTitle := map[string]entry{}
 	for _, article := range articles {
@@ -226,7 +229,7 @@ func TestReaderSamplesAtMostFiveArticlesPerFeed(t *testing.T) {
 	if _, err := s.addFeeds(ctx, sources); err != nil {
 		t.Fatal(err)
 	}
-	targets, err := s.due(ctx, 1, len(sources))
+	targets, err := s.due(ctx, len(sources))
 	if err != nil || len(targets) != len(sources) {
 		t.Fatalf("订阅未进入抓取队列 %v, %v", targets, err)
 	}
@@ -243,7 +246,7 @@ func TestReaderSamplesAtMostFiveArticlesPerFeed(t *testing.T) {
 			}
 			entries = append(entries, entry{Key: title, Title: title, Date: int64(count - j)})
 		}
-		if err := s.saveFetch(ctx, target, fetchResult{Entries: entries}, 10, 60); err != nil {
+		if err := s.saveFetch(ctx, target, fetchResult{Entries: entries}, 10); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -270,13 +273,99 @@ func TestReaderSamplesAtMostFiveArticlesPerFeed(t *testing.T) {
 		}
 		seen[article.ID] = true
 	}
-	resampled, _, _, err := s.articles(ctx, articleFilter{Page: 1, Seed: 92})
-	if err != nil || reflect.DeepEqual(first, resampled) {
-		t.Fatal("新批次没有重新抽样")
+	nextSeen := make(map[int64]bool)
+	newByFeed := make(map[int64]int)
+	filter.Batch++
+	for filter.Page = 1; filter.Page <= 2; filter.Page++ {
+		next, total, page, err := s.articles(ctx, filter)
+		if err != nil || total != 48 || page != filter.Page {
+			t.Fatalf("下一批分页异常 %d/%d, %d, %v", len(next), total, page, err)
+		}
+		for _, article := range next {
+			if nextSeen[article.ID] {
+				t.Fatalf("下一批翻页出现重复文章 %+v", article)
+			}
+			nextSeen[article.ID] = true
+			if !seen[article.ID] {
+				newByFeed[article.FeedID]++
+			}
+		}
+	}
+	if len(nextSeen) != 48 {
+		t.Fatalf("下一批篇数异常 %d", len(nextSeen))
+	}
+	for i, target := range targets {
+		want := 9 - articlesPerFeed
+		if i == len(targets)-1 {
+			want = 0
+		}
+		if newByFeed[target.ID] != want {
+			t.Fatalf("来源 %d 下一批新增 %d 篇，预期 %d 篇", target.ID, newByFeed[target.ID], want)
+		}
 	}
 	matches, total, _, err := s.articles(ctx, articleFilter{Page: 1, Query: "末篇", Seed: 91})
 	if err != nil || total != len(sources) || len(matches) != len(sources) {
 		t.Fatalf("搜索应在抽样前匹配全部来源 %d/%d, %v", len(matches), total, err)
+	}
+}
+
+func TestRecentlyViewedArticles(t *testing.T) {
+	ctx := t.Context()
+	dbFile := filepath.Join(t.TempDir(), "library.db")
+	s, err := openStore(ctx, dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.db.Close()
+	if _, err = s.addFeeds(ctx, []feed{{URL: "https://example.com/feed", Limit: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := s.due(ctx, 1)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("订阅未进入抓取队列 %v，%v", targets, err)
+	}
+	const articleCount = articlesPerFeed + 2
+	var entries []entry
+	for id := 1; id <= articleCount; id++ {
+		entries = append(entries, entry{Key: fmt.Sprint(id), Title: fmt.Sprintf("测试文章 %d", id)})
+	}
+	if err = s.saveFetch(ctx, targets[0], fetchResult{Entries: entries}, 10); err != nil {
+		t.Fatal(err)
+	}
+	app, err := newWebApp(s, &refresher{}, 10, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.routes("mint", "")
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, "/?article=1", nil))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/?view=recent", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "还没有浏览记录") {
+		t.Fatalf("默认预览和 HEAD 请求应保持浏览记录为空，返回 %d", response.Code)
+	}
+	for id := 1; id <= articleCount; id++ {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, fmt.Sprintf("/?article=%d", id), nil))
+	}
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?view=recent&article=1", nil))
+	reopened, err := openStore(ctx, dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.db.Close()
+	recent, total, _, err := reopened.articles(ctx, articleFilter{View: "recent", Page: 1})
+	if err != nil || total != articleCount || len(recent) != articleCount {
+		t.Fatalf("浏览记录未完整保存，得到 %d 篇，%v", total, err)
+	}
+	if recent[0].ID != 1 || recent[1].ID != articleCount || recent[0].Read {
+		t.Fatalf("重访应更新顺序并保留已读状态 %+v", recent)
+	}
+	if err = s.deleteFeed(ctx, targets[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	recent, total, _, err = reopened.articles(ctx, articleFilter{View: "recent", Page: 1})
+	if err != nil || total != 0 || len(recent) != 0 {
+		t.Fatalf("删除订阅后仍有浏览记录 %+v，%v", recent, err)
 	}
 }
 

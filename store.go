@@ -34,7 +34,7 @@ type feed struct {
 	LastChecked int64
 	LastSuccess int64
 	LastError   string
-	NextFetch   int64
+	Pending     bool
 	Unread      int
 	Total       int
 	PinPosition int
@@ -66,7 +66,6 @@ type fetchResult struct {
 	LastModified string
 	Unchanged    bool
 	Error        string
-	RetryAt      time.Time
 	Entries      []entry
 }
 
@@ -95,6 +94,7 @@ type articleFilter struct {
 	Query  string
 	Page   int
 	Seed   int64
+	Batch  uint32
 }
 
 const (
@@ -249,7 +249,12 @@ PRAGMA user_version = 4;`)
 CREATE TABLE IF NOT EXISTS feed_pins (
 	feed_id INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE,
 	position INTEGER NOT NULL CHECK(position > 0)
-);`); err != nil {
+);
+CREATE TABLE IF NOT EXISTS article_views (
+	article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+	viewed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS article_views_latest ON article_views(viewed_at DESC, article_id DESC);`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -323,7 +328,7 @@ func (s *store) deleteSession(ctx context.Context, key []byte) error {
 	return err
 }
 
-const feedColumns = `f.id, f.url, f.name, f.title, f.group_name, f.fetch_limit, f.last_checked, f.last_success, f.last_error, f.next_fetch,
+const feedColumns = `f.id, f.url, f.name, f.title, f.group_name, f.fetch_limit, f.last_checked, f.last_success, f.last_error, (f.next_fetch=0),
 	(SELECT count(*) FROM articles WHERE feed_id=f.id AND is_read=0),
 	(SELECT count(*) FROM articles WHERE feed_id=f.id),
 	coalesce((SELECT position FROM feed_pins WHERE feed_id=f.id), 0)`
@@ -335,7 +340,7 @@ func scanFeeds(rows *sql.Rows) ([]feed, error) {
 	for rows.Next() {
 		var f feed
 		if err := rows.Scan(&f.ID, &f.URL, &f.Name, &f.Title, &f.Group, &f.Limit, &f.LastChecked,
-			&f.LastSuccess, &f.LastError, &f.NextFetch, &f.Unread, &f.Total, &f.PinPosition); err != nil {
+			&f.LastSuccess, &f.LastError, &f.Pending, &f.Unread, &f.Total, &f.PinPosition); err != nil {
 			return nil, err
 		}
 		result = append(result, f)
@@ -513,10 +518,11 @@ AND (NOT ? OR id IN (SELECT feed_id FROM feed_pins))`, id, id, pinnedOnly)
 	return err
 }
 
-func (s *store) due(ctx context.Context, now int64, limit int) ([]fetchTarget, error) {
+func (s *store) due(ctx context.Context, limit int) ([]fetchTarget, error) {
+	// 只有明确排队的订阅需要抓取。旧版本写入的计划时间表示未排队。
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, url, fetch_limit, revision, validator_url, etag, last_modified
-FROM feeds WHERE next_fetch<=? ORDER BY next_fetch, id LIMIT ?`, now, limit)
+FROM feeds WHERE next_fetch=0 ORDER BY id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -532,7 +538,7 @@ FROM feeds WHERE next_fetch<=? ORDER BY next_fetch, id LIMIT ?`, now, limit)
 	return targets, rows.Err()
 }
 
-func (s *store) saveFetch(ctx context.Context, target fetchTarget, result fetchResult, now, next int64) error {
+func (s *store) saveFetch(ctx context.Context, target fetchTarget, result fetchResult, now int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -547,7 +553,7 @@ UPDATE feeds SET last_checked=?, next_fetch=?, last_error=?,
 	validator_url=CASE WHEN ? THEN ? ELSE validator_url END,
 	etag=CASE WHEN ? THEN ? ELSE etag END,
 	last_modified=CASE WHEN ? THEN ? ELSE last_modified END
-WHERE id=? AND revision=?`, now, next, result.Error, result.Error, now, result.Title,
+WHERE id=? AND revision=?`, now, now, result.Error, result.Error, now, result.Title,
 		result.Error == "" && !result.Unchanged, result.ValidatorURL,
 		result.Error == "" && !result.Unchanged, result.ETag,
 		result.Error == "" && !result.Unchanged, result.LastModified, target.ID, target.Revision))
@@ -605,6 +611,7 @@ const entryColumns = `a.id, a.feed_id, coalesce(nullif(f.name,''),nullif(f.title
 	a.title, a.url, a.author, a.summary, a.image, a.published_at, a.sort_date, a.is_read, a.is_starred`
 
 func (s *store) articles(ctx context.Context, filter articleFilter) ([]entry, int, int, error) {
+	recent := filter.View == "recent"
 	where := " WHERE 1=1"
 	args := make([]any, 0, 4)
 	if filter.FeedID > 0 {
@@ -622,7 +629,7 @@ func (s *store) articles(ctx context.Context, filter articleFilter) ([]entry, in
 	if filter.Query != "" {
 		where += " AND (instr(lower(a.title),lower(?))>0 OR instr(lower(a.summary),lower(?))>0)"
 		args = append(args, filter.Query, filter.Query)
-	} else if filter.View != "starred" {
+	} else if filter.View != "starred" && !recent {
 		where += ` AND (a.zhihu_hot_rank>0 OR NOT EXISTS (
 SELECT 1 FROM articles hot WHERE hot.feed_id=a.feed_id AND hot.zhihu_hot_rank>0))`
 	}
@@ -631,21 +638,36 @@ SELECT 1 FROM articles hot WHERE hot.feed_id=a.feed_id AND hot.zhihu_hot_rank>0)
 		return nil, 0, 0, err
 	}
 	defer tx.Rollback()
+	countQuery := `SELECT coalesce(sum(min(article_count, ?)), 0) FROM (
+SELECT count(*) AS article_count FROM articles a` + where + ` GROUP BY a.feed_id)`
+	countArgs := append([]any{articlesPerFeed}, args...)
+	const historySource = ` FROM article_views v JOIN articles a ON a.id=v.article_id`
+	if recent {
+		countQuery, countArgs = `SELECT count(*)`+historySource+where, args
+	}
 	var total int
-	if err = tx.QueryRowContext(ctx, `SELECT coalesce(sum(min(article_count, ?)), 0) FROM (
-SELECT count(*) AS article_count FROM articles a`+where+` GROUP BY a.feed_id)`,
-		append([]any{articlesPerFeed}, args...)...).Scan(&total); err != nil {
+	if err = tx.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
 		return nil, 0, 0, err
 	}
 	page := min(max(1, filter.Page), max(1, (total+pageSize-1)/pageSize))
-	// 先给每个源抽样，再独立打散结果，避免收录文章多的源集中到前几页。
-	queryArgs := append([]any{filter.Seed}, args...)
-	queryArgs = append(queryArgs, articlesPerFeed, ^filter.Seed, pageSize, (page-1)*pageSize)
-	rows, err := tx.QueryContext(ctx, `WITH ranked AS (
-SELECT a.id, row_number() OVER (PARTITION BY a.feed_id ORDER BY mint_shuffle(a.id, ?), a.id) AS source_rank
+	var rows *sql.Rows
+	if recent {
+		rows, err = tx.QueryContext(ctx, `SELECT `+entryColumns+historySource+` JOIN feeds f ON f.id=a.feed_id`+where+
+			` ORDER BY v.viewed_at DESC, v.article_id DESC LIMIT ? OFFSET ?`, append(args, pageSize, (page-1)*pageSize)...)
+	} else {
+		// 每个源沿固定的随机顺序取下一段，末尾不足五篇时从头补齐，再打散各源的结果。
+		batchOffset := int64(filter.Batch) * articlesPerFeed
+		orderSeed := ^filter.Seed ^ int64(filter.Batch)
+		queryArgs := append([]any{filter.Seed}, args...)
+		queryArgs = append(queryArgs, batchOffset, articlesPerFeed, orderSeed, pageSize, (page-1)*pageSize)
+		rows, err = tx.QueryContext(ctx, `WITH ranked AS (
+SELECT a.id, row_number() OVER (PARTITION BY a.feed_id ORDER BY mint_shuffle(a.id, ?), a.id) AS source_rank,
+count(*) OVER (PARTITION BY a.feed_id) AS source_total
 FROM articles a`+where+`)
 SELECT `+entryColumns+` FROM ranked JOIN articles a ON a.id=ranked.id JOIN feeds f ON f.id=a.feed_id
-WHERE ranked.source_rank<=? ORDER BY mint_shuffle(a.id, ?), a.id LIMIT ? OFFSET ?`, queryArgs...)
+WHERE (ranked.source_rank - 1 + ranked.source_total - (? % ranked.source_total)) % ranked.source_total < ?
+ORDER BY mint_shuffle(a.id, ?), a.id LIMIT ? OFFSET ?`, queryArgs...)
+	}
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -674,6 +696,13 @@ func (s *store) article(ctx context.Context, id int64) (entry, error) {
 	return a, err
 }
 
+func (s *store) recordArticleView(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO article_views(article_id, viewed_at) VALUES (?, ?)
+ON CONFLICT(article_id) DO UPDATE SET viewed_at=max(article_views.viewed_at, excluded.viewed_at)`, id, time.Now().UnixMicro())
+	return err
+}
+
 func (s *store) articleState(ctx context.Context, id int64, field string, value bool) error {
 	switch field {
 	case "read":
@@ -685,10 +714,10 @@ func (s *store) articleState(ctx context.Context, id int64, field string, value 
 	}
 }
 
-func (s *store) status(ctx context.Context, now int64) (pending, checked int, hasArticles bool, err error) {
+func (s *store) status(ctx context.Context) (pending, checked int, hasArticles bool, err error) {
 	err = s.db.QueryRowContext(ctx, `
-SELECT count(CASE WHEN next_fetch<=? THEN 1 END), coalesce(max(last_checked),0),
-	EXISTS(SELECT 1 FROM articles) FROM feeds`, now).
+SELECT count(CASE WHEN next_fetch=0 THEN 1 END), coalesce(max(last_checked),0),
+	EXISTS(SELECT 1 FROM articles) FROM feeds`).
 		Scan(&pending, &checked, &hasArticles)
 	return
 }

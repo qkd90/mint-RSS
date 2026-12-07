@@ -23,7 +23,7 @@ const (
 	zhihuRSSPath          = "/feeds/zhihu-hot.xml"
 	zhihuAnswerHeader     = "<h3>推荐回答</h3>"
 	zhihuLegacyHeader     = "<h3>回答摘要</h3>"
-	zhihuAnswerLimit      = 7
+	zhihuAnswerLimit      = 3
 	zhihuAnswerRefreshAge = 24 * time.Hour
 )
 
@@ -133,72 +133,66 @@ func (r *refresher) enrichZhihuAnswers(ctx context.Context, target fetchTarget, 
 			break
 		}
 		article := &entries[i]
-		var answers strings.Builder
-		seen := make(map[string]bool, zhihuAnswerLimit)
 		query := url.Values{"QuestionUrl": {article.URL}, "Limit": {"20"}}
-		var offset int64
-		stop := false
-		// 接口可能过滤部分回答。使用返回的偏移继续读，并给同批其他问题保留额度。
-		for range min(3, remaining) {
-			query.Set("Offset", strconv.FormatInt(offset, 10))
-			remaining--
-			var result struct {
-				Items []struct {
-					ContentType string `json:"ContentType"`
-					URL         string `json:"Url"`
-					Summary     string `json:"Summary"`
-				} `json:"Items"`
-				Paging struct {
-					IsEnd      bool  `json:"IsEnd"`
-					NextOffset int64 `json:"NextOffset"`
-				} `json:"Paging"`
-			}
-			code, err := r.zhihuOpenGet(ctx, &client, "/api/v1/content/question_answers", query, &result)
-			if code == 10001 {
-				article.ZhihuAnswersCheckedAt = now.Unix()
-				break
-			}
-			if err != nil {
-				slog.Warn("抓取知乎回答失败", "error", err)
-				stop = true
-				break
-			}
-			for _, answer := range result.Items {
-				if answer.ContentType != "answer" {
-					continue
-				}
-				link := zhihuAnswerURL(article.URL, answer.URL)
-				if link == "" || seen[link] {
-					continue
-				}
-				summary := compactText(articlePolicy.Sanitize(answer.Summary), 1000)
-				if summary == "" {
-					continue
-				}
-				seen[link] = true
-				fmt.Fprintf(&answers, `<li><p>%s</p><p><a href="%s">打开这条回答</a></p></li>`, html.EscapeString(summary), link)
-				if len(seen) == zhihuAnswerLimit {
-					break
-				}
-			}
-			if len(seen) == zhihuAnswerLimit || result.Paging.IsEnd {
-				article.ZhihuAnswersCheckedAt = now.Unix()
-				break
-			}
-			if result.Paging.NextOffset <= offset {
-				slog.Warn("知乎回答分页缺少有效的下一页偏移", "question", article.URL)
-				break
-			}
-			offset = result.Paging.NextOffset
+		var result struct {
+			Items []struct {
+				ContentType string `json:"ContentType"`
+				URL         string `json:"Url"`
+				Summary     string `json:"Summary"`
+			} `json:"Items"`
 		}
-		body, previous, _ := strings.Cut(article.Content, zhihuAnswerHeader)
-		if len(seen) > 0 && len(seen) >= strings.Count(previous, `href="`+article.URL+`/answer/`) {
-			article.Content = body + articleHTML(zhihuAnswerHeader+"<ol>"+answers.String()+"</ol>", base)
+		remaining--
+		code, err := r.zhihuOpenGet(ctx, &client, "/api/v1/content/question_answers", query, &result)
+		if code == 10001 {
+			article.ZhihuAnswersCheckedAt = now.Unix()
+			continue
 		}
-		if stop {
+		if err != nil {
+			slog.Warn("抓取知乎回答失败", "error", err)
 			break
 		}
+		article.ZhihuAnswersCheckedAt = now.Unix()
+		var answers strings.Builder
+		seen := make(map[string]bool, zhihuAnswerLimit)
+		for _, answer := range result.Items {
+			if answer.ContentType != "answer" {
+				continue
+			}
+			link := zhihuAnswerURL(article.URL, answer.URL)
+			if link == "" || seen[link] {
+				continue
+			}
+			summary := compactText(articlePolicy.Sanitize(answer.Summary), 1000)
+			if summary == "" {
+				continue
+			}
+			seen[link] = true
+			fmt.Fprintf(&answers, `<li><p>%s</p><p><a href="%s">打开这条回答</a></p></li>`, html.EscapeString(summary), link)
+			if len(seen) == zhihuAnswerLimit {
+				break
+			}
+		}
+		body, previous, _ := strings.Cut(article.Content, zhihuAnswerHeader)
+		previousCount := strings.Count(previous, `href="`+article.URL+`/answer/`)
+		if len(seen) > 0 && len(seen) >= min(zhihuAnswerLimit, previousCount) {
+			article.Content = body + articleHTML(zhihuAnswerHeader+"<ol>"+answers.String()+"</ol>", base)
+		}
 	}
+}
+
+func zhihuLoginURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") ||
+		(!strings.EqualFold(u.Host, "www.zhihu.com") && !strings.EqualFold(u.Host, "zhihu.com")) {
+		return ""
+	}
+	id, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/question/")
+	number, err := strconv.ParseInt(id, 10, 64)
+	if !ok || strings.Trim(id, "0123456789") != "" || err != nil || number <= 0 {
+		return ""
+	}
+	query := url.Values{"next": {"/question/" + strconv.FormatInt(number, 10)}}
+	return "https://www.zhihu.com/signin?" + query.Encode()
 }
 
 func zhihuAnswerURL(question, raw string) string {

@@ -51,11 +51,11 @@ type page struct {
 	Starred   int
 	Pending   int
 	LastCheck int64
-	Interval  string
 
 	ShowArticle      bool
 	Article          entry
 	ArticleHTML      template.HTML
+	ZhihuLoginURL    string
 	Selected         int64
 	Feed             feed
 	Confirm          bool
@@ -63,6 +63,7 @@ type page struct {
 	FailedCount      int
 	TimeoutOnly      bool
 	HasNext          bool
+	NextBatchURL     string
 	Notice           string
 	Error            string
 	CanLogout        bool
@@ -171,11 +172,7 @@ func (a *webApp) library(r *http.Request) (page, error) {
 	if err != nil {
 		return page{}, err
 	}
-	data := page{Feeds: feeds, FeedCount: len(feeds), Interval: a.worker.interval.String()}
-	if a.worker.interval%time.Minute == 0 {
-		data.Interval = fmt.Sprintf("%d 分钟", a.worker.interval/time.Minute)
-	}
-	now := time.Now().Unix()
+	data := page{Feeds: feeds, FeedCount: len(feeds)}
 	var pinned []feed
 	for _, f := range feeds {
 		if f.PinPosition > 0 {
@@ -190,7 +187,7 @@ func (a *webApp) library(r *http.Request) (page, error) {
 		data.Unread += f.Unread
 		data.Total += f.Total
 		data.LastCheck = max(data.LastCheck, f.LastChecked)
-		if f.NextFetch <= now {
+		if f.Pending {
 			data.Pending++
 		}
 	}
@@ -212,7 +209,9 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 	}
 	params := r.URL.Query()
 	filter := readFilter(params)
-	if filter.Seed == 0 {
+	if filter.View == "recent" {
+		filter.Seed = 0
+	} else if filter.Seed == 0 {
 		filter.Seed = rand.Int64() | 1
 	}
 	data.Mode, data.Title = "reader", "全部文章"
@@ -221,6 +220,8 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 		data.Title = "未读"
 	case "starred":
 		data.Title = "收藏"
+	case "recent":
+		data.Title = "最近浏览"
 	case "pinned":
 		if !data.PinnedCollection {
 			http.NotFound(w, r)
@@ -250,6 +251,11 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 	data.HasNext = filter.Page < (total+pageSize-1)/pageSize
 	if filter.Query != "" {
 		data.Title = "搜索结果"
+	} else if len(articles) > 0 && filter.FeedID == 0 && filter.View == "" {
+		next := filter
+		next.Page = 1
+		next.Batch++
+		data.NextBatchURL = readerURL(next, 0)
 	}
 
 	id := positiveID(params.Get("article"))
@@ -270,6 +276,12 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 		if detail.ID > 0 && inScope {
 			data.Selected, data.Article = id, detail
 			data.ArticleHTML = template.HTML(detail.Content) // 正文在写入 SQLite 前经过 HTML 白名单处理。
+			data.ZhihuLoginURL = zhihuLoginURL(detail.URL)
+			if data.ShowArticle && r.Method == http.MethodGet {
+				if err := a.store.recordArticleView(r.Context(), id); err != nil {
+					slog.Warn("保存文章浏览记录失败", "article_id", id, "error", err)
+				}
+			}
 		} else {
 			data.ShowArticle = false
 		}
@@ -602,7 +614,7 @@ func (a *webApp) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.worker.notify()
-	filter.Page, filter.Seed = 1, 0
+	filter.Page, filter.Seed, filter.Batch = 1, 0, 0
 	path := readerURL(filter, positiveID(r.PostForm.Get("article")))
 	switch r.PostForm.Get("section") {
 	case "manage":
@@ -639,7 +651,7 @@ func (a *webApp) articleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *webApp) status(w http.ResponseWriter, r *http.Request) {
-	pending, checked, hasArticles, err := a.store.status(r.Context(), time.Now().Unix())
+	pending, checked, hasArticles, err := a.store.status(r.Context())
 	if err != nil {
 		webError(w, r, err)
 		return
@@ -687,11 +699,16 @@ func webError(w http.ResponseWriter, r *http.Request, err error) {
 func readFilter(params url.Values) articleFilter {
 	filter := articleFilter{FeedID: positiveID(params.Get("feed")), Query: trimRunes(params.Get("q"), 120), Page: 1, Seed: positiveID(params.Get("sample"))}
 	switch params.Get("view") {
-	case "unread", "starred", "pinned":
+	case "unread", "starred", "recent", "pinned":
 		filter.View = params.Get("view")
 	}
 	if n, err := strconv.Atoi(params.Get("page")); err == nil && n > 0 {
 		filter.Page = n
+	}
+	if filter.Seed > 0 && filter.FeedID == 0 && filter.View == "" && filter.Query == "" {
+		if n, err := strconv.ParseUint(params.Get("batch"), 10, 32); err == nil {
+			filter.Batch = uint32(n)
+		}
 	}
 	return filter
 }
@@ -712,6 +729,9 @@ func readerURL(filter articleFilter, id int64) string {
 	}
 	if filter.Seed > 0 {
 		params.Set("sample", strconv.FormatInt(filter.Seed, 10))
+	}
+	if filter.Batch > 0 {
+		params.Set("batch", strconv.FormatUint(uint64(filter.Batch), 10))
 	}
 	if id > 0 {
 		params.Set("article", strconv.FormatInt(id, 10))

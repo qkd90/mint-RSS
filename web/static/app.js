@@ -11,8 +11,8 @@ document.addEventListener("keydown", (event) => {
 const body = document.body;
 const csrf = body.dataset.csrf || "";
 
-const groupsKey = "mint-rss-collapsed-groups";
-const readCollapsedGroups = () => {
+const groupsKey = "mint-rss-expanded-groups";
+const readExpandedGroups = () => {
   try {
     const saved = JSON.parse(localStorage.getItem(groupsKey));
     return new Set(Array.isArray(saved) ? saved : []);
@@ -20,35 +20,35 @@ const readCollapsedGroups = () => {
     return new Set();
   }
 };
-const saveCollapsedGroups = (groups) => {
+const saveExpandedGroups = (groups) => {
   try {
     localStorage.setItem(groupsKey, JSON.stringify([...groups]));
   } catch {
     // 隐私模式下无法写入时只在当前页面生效。
   }
 };
-const setGroupCollapsed = (group, collapsed) => {
+const setGroupExpanded = (group, expanded) => {
   document.querySelectorAll(".side-group[data-group]").forEach((element) => {
     if (element.dataset.group !== group) return;
-    element.classList.toggle("is-collapsed", collapsed);
-    element.querySelector(".group-toggle")?.setAttribute("aria-expanded", String(!collapsed));
+    element.classList.toggle("is-collapsed", !expanded);
+    element.querySelector(".group-toggle")?.setAttribute("aria-expanded", String(expanded));
   });
 };
-const collapsedGroups = readCollapsedGroups();
-collapsedGroups.forEach((group) => setGroupCollapsed(group, true));
+const expandedGroups = readExpandedGroups();
+expandedGroups.forEach((group) => setGroupExpanded(group, true));
 document.addEventListener("click", (event) => {
   const toggle = event.target.closest(".group-toggle");
   if (!toggle) return;
   const group = toggle.closest(".side-group")?.dataset.group;
-  if (!group) return;
-  const collapse = toggle.getAttribute("aria-expanded") !== "false";
-  if (collapse) {
-    collapsedGroups.add(group);
+  if (group === undefined) return;
+  const expand = toggle.getAttribute("aria-expanded") === "false";
+  if (expand) {
+    expandedGroups.add(group);
   } else {
-    collapsedGroups.delete(group);
+    expandedGroups.delete(group);
   }
-  saveCollapsedGroups(collapsedGroups);
-  setGroupCollapsed(group, collapse);
+  saveExpandedGroups(expandedGroups);
+  setGroupExpanded(group, expand);
 });
 
 const feedMenu = document.getElementById("feed-menu");
@@ -246,6 +246,64 @@ if (menu) {
   });
 }
 
+const nextBatch = document.querySelector("[data-next-batch]");
+const pullFeedback = document.querySelector("[data-pull-feedback]");
+if (nextBatch && pullFeedback) {
+  const list = nextBatch.closest(".article-list");
+  const scroll = pullFeedback.closest(".stream-scroll");
+  let pull = null;
+  const resetPull = () => {
+    pull = null;
+    pullFeedback.hidden = true;
+  };
+  list.addEventListener("touchstart", (event) => {
+    resetPull();
+    if (event.touches.length !== 1 || window.scrollY > 1 || scroll.scrollTop > 1 ||
+        (menu?.open && menu.getClientRects().length > 0) || feedMenu?.hidden === false ||
+        event.target.closest(".stream-heading a, .pagination")) return;
+    const touch = event.touches[0];
+    pull = { id: touch.identifier, x: touch.clientX, y: touch.clientY, started: false, ready: false };
+  }, { passive: true });
+  list.addEventListener("touchmove", (event) => {
+    if (!pull) return;
+    const touch = event.touches[0];
+    if (event.touches.length !== 1 || touch.identifier !== pull.id) {
+      resetPull();
+      return;
+    }
+    const distance = touch.clientY - pull.y;
+    const across = Math.abs(touch.clientX - pull.x);
+    if (!pull.started) {
+      if (Math.max(Math.abs(distance), across) < 4) return;
+      if (distance <= across || window.scrollY > 1 || scroll.scrollTop > 1) {
+        resetPull();
+        return;
+      }
+      pull.started = true;
+    }
+    // 确认是从顶部向下拖动后才接管，保留其他方向的原生滚动。
+    if (event.cancelable) event.preventDefault();
+    const ready = distance >= 72 && distance > across;
+    if (pullFeedback.hidden || pull.ready !== ready) {
+      pullFeedback.textContent = ready ? "松开换一批" : "下拉换一批";
+      pullFeedback.hidden = false;
+    }
+    pull.ready = ready;
+  }, { passive: false });
+  list.addEventListener("touchend", (event) => {
+    if (pull?.started && event.cancelable) event.preventDefault();
+    if (!pull?.ready || event.touches.length !== 0) {
+      resetPull();
+      return;
+    }
+    pull = null;
+    pullFeedback.textContent = "正在换一批…";
+    window.location.assign(nextBatch.href);
+  });
+  list.addEventListener("touchcancel", resetPull);
+  window.addEventListener("pageshow", resetPull);
+}
+
 if (Number(body.dataset.pending) > 0) {
   const initialCheck = Number(body.dataset.lastCheck);
   const labels = document.querySelectorAll("[data-sync-label]");
@@ -261,7 +319,7 @@ if (Number(body.dataset.pending) > 0) {
       const { pending, checked, has_articles } = await response.json();
       const focus = document.activeElement;
       const canReload = !focus?.matches("input, textarea, select") && !menu?.open &&
-        feedMenu?.hidden !== false && !document.querySelector(".is-reading");
+        feedMenu?.hidden !== false && pullFeedback?.hidden !== false && !document.querySelector(".is-reading");
       if (has_articles && body.dataset.firstArticles === "true" && canReload) {
         window.location.reload();
         return;
@@ -272,7 +330,7 @@ if (Number(body.dataset.pending) > 0) {
         return;
       }
       labels.forEach((label) => {
-        label.textContent = label.parentElement.querySelector("[data-sync-interval]").textContent;
+        label.textContent = "手动刷新";
       });
       document.querySelector(".refresh-button")?.removeAttribute("data-loading");
       if (checked >= initialCheck &&
