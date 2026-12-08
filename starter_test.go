@@ -32,15 +32,15 @@ func TestStarterFeedsAreImportedOnce(t *testing.T) {
 			if f.Name != "我的知乎" || f.Group != "自定义" || f.Limit != 7 {
 				t.Fatalf("已有订阅设置变化 %+v", f)
 			}
-		case hupuHotURL:
+		case hupuHomeURL:
 			hupuID = f.ID
-			if f.Name != "虎扑热榜" || f.Group != "热榜" || f.Limit != 18 {
+			if f.Name != hupuHomeTitle || f.Group != "热榜" || f.Limit != 18 {
 				t.Fatalf("虎扑订阅设置异常 %+v", f)
 			}
 		}
 	}
 	if hupuID == 0 {
-		t.Fatal("未导入虎扑热榜")
+		t.Fatal("未导入虎扑首页")
 	}
 	if err = s.deleteFeed(t.Context(), hupuID); err != nil {
 		t.Fatal(err)
@@ -53,23 +53,80 @@ func TestStarterFeedsAreImportedOnce(t *testing.T) {
 	}
 }
 
-func TestHupuHotUsesTopicRanks(t *testing.T) {
+func TestHupuHomeUsesPublicPosts(t *testing.T) {
 	data := `<html><head><script src="/other"></script></head><body>
 <script id="__NEXT_DATA__" type="application/json">
-{"props":{"pageProps":{"res":[{"tagId":101,"tagName":"球队讨论","rank":1,"heat":12000},{"tagId":102,"tagName":"赛后随想","rank":2,"heat":9000}]}}}
+{"props":{"pageProps":{"res":[{"tid":"bad","title":"无效帖子"},{"tid":"640000001","title":"投篮 & 训练","label":"篮球资讯"},{"tid":"640000001","title":"重复"},{"tid":"640000002","title":"赛后随想"}]}}}
 </script></body></html>`
-	parsed, err := parseHupuHot(strings.NewReader(data))
+	parsed, err := parseHupuHome(strings.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, err := url.Parse(hupuHotURL)
+	base, err := url.Parse(hupuHomeURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	articles := collectEntries(parsed, base, 1)
-	if len(articles) != 1 || articles[0].Title != "球队讨论" ||
-		!strings.Contains(articles[0].Summary, "第 1 名") || !strings.Contains(articles[0].Content, "https://bbs.hupu.com/search") {
-		t.Fatalf("热榜条目异常 %+v", articles)
+	articles := collectEntries(parsed, base, 2)
+	if len(articles) != 2 || articles[0].Title != "投篮 & 训练" || articles[0].Summary != "篮球资讯" ||
+		articles[0].URL != "https://m.hupu.com/bbs/640000001.html" || articles[1].Title != "赛后随想" {
+		t.Fatalf("首页条目异常 %+v", articles)
+	}
+}
+
+func TestHupuHomeUpgradePreservesSubscription(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "mint-rss.db")
+	s, err := openStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.db.Close() })
+	if _, err := s.addFeeds(ctx, []feed{{URL: legacyHupuHotURL, Name: "虎扑热榜", Group: "我的分组", Limit: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.due(ctx, 1)
+	if err != nil || len(before) != 1 {
+		t.Fatalf("旧订阅查询异常 %+v，%v", before, err)
+	}
+	if err := s.saveFetch(ctx, before[0], fetchResult{
+		ValidatorURL: legacyHupuHotURL, ETag: `"legacy"`,
+		Entries: []entry{{Key: "legacy", Title: "旧热榜条目"}},
+	}, 10); err != nil {
+		t.Fatal(err)
+	}
+	var legacyArticleID int64
+	if err := s.db.QueryRowContext(ctx, "SELECT id FROM articles WHERE feed_id=?", before[0].ID).Scan(&legacyArticleID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.articleState(ctx, legacyArticleID, "star", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.feeds(ctx)
+	if err != nil || len(after) != 1 || after[0].ID != before[0].ID || after[0].URL != hupuHomeURL ||
+		after[0].Name != hupuHomeTitle || after[0].Group != "我的分组" || after[0].Limit != 5 || after[0].Total != 1 {
+		t.Fatalf("换源后订阅异常 %+v，%v", after, err)
+	}
+	due, err := s.due(ctx, 1)
+	if err != nil || len(due) != 1 || due[0].ValidatorURL != "" || due[0].ETag != "" || due[0].Revision <= before[0].Revision {
+		t.Fatalf("换源后抓取状态异常 %+v，%v", due, err)
+	}
+	if normalized, err := normalizeFeedURL(legacyHupuHotURL); err != nil || normalized != hupuHomeURL {
+		t.Fatalf("旧地址应归并到首页 %q，%v", normalized, err)
+	}
+	const postURL = "https://m.hupu.com/bbs/640000001.html"
+	if err := s.saveFetch(ctx, due[0], fetchResult{Entries: []entry{{Key: "post", Title: "首页帖子", URL: postURL}}}, 11); err != nil {
+		t.Fatal(err)
+	}
+	posts, total, _, err := s.articles(ctx, articleFilter{FeedID: due[0].ID})
+	if err != nil || total != 1 || len(posts) != 1 || posts[0].URL != postURL {
+		t.Fatalf("普通列表应显示首页帖子 %+v，%v", posts, err)
+	}
+	starred, total, _, err := s.articles(ctx, articleFilter{View: "starred"})
+	if err != nil || total != 1 || len(starred) != 1 || starred[0].ID != legacyArticleID {
+		t.Fatalf("旧榜单收藏应可访问 %+v，%v", starred, err)
 	}
 }
 

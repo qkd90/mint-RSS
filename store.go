@@ -257,6 +257,13 @@ CREATE TABLE IF NOT EXISTS article_views (
 CREATE INDEX IF NOT EXISTS article_views_latest ON article_views(viewed_at DESC, article_id DESC);`); err != nil {
 		return err
 	}
+	// 换源时沿用订阅 ID，让原有文章、收藏和设置继续可用。
+	if _, err = tx.ExecContext(ctx, `
+UPDATE feeds SET url=?, name=CASE WHEN name='虎扑热榜' THEN ? ELSE name END,
+	next_fetch=0, revision=revision+1, validator_url='', etag='', last_modified=''
+WHERE url=? AND NOT EXISTS (SELECT 1 FROM feeds WHERE url=?)`, hupuHomeURL, hupuHomeTitle, legacyHupuHotURL, hupuHomeURL); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -328,8 +335,10 @@ func (s *store) deleteSession(ctx context.Context, key []byte) error {
 	return err
 }
 
+const hupuFeedURLsSQL = "'" + hupuHomeURL + "', '" + legacyHupuHotURL + "'"
+
 const feedColumns = `f.id, f.url, f.name, f.title, f.group_name, f.fetch_limit, f.last_checked, f.last_success, f.last_error, (f.next_fetch=0),
-	(SELECT count(*) FROM articles WHERE feed_id=f.id AND is_read=0),
+	(SELECT count(*) FROM articles WHERE feed_id=f.id AND is_read=0 AND (url<>'' OR f.url NOT IN (` + hupuFeedURLsSQL + `))),
 	(SELECT count(*) FROM articles WHERE feed_id=f.id),
 	coalesce((SELECT position FROM feed_pins WHERE feed_id=f.id), 0)`
 
@@ -630,8 +639,10 @@ func (s *store) articles(ctx context.Context, filter articleFilter) ([]entry, in
 		where += " AND (instr(lower(a.title),lower(?))>0 OR instr(lower(a.summary),lower(?))>0)"
 		args = append(args, filter.Query, filter.Query)
 	} else if filter.View != "starred" && !recent {
+		// 旧虎扑榜单没有原帖链接，仍可通过搜索、收藏和最近浏览访问。
 		where += ` AND (a.zhihu_hot_rank>0 OR NOT EXISTS (
-SELECT 1 FROM articles hot WHERE hot.feed_id=a.feed_id AND hot.zhihu_hot_rank>0))`
+SELECT 1 FROM articles hot WHERE hot.feed_id=a.feed_id AND hot.zhihu_hot_rank>0))
+AND (a.url<>'' OR NOT EXISTS (SELECT 1 FROM feeds source WHERE source.id=a.feed_id AND source.url IN (` + hupuFeedURLsSQL + `)))`
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

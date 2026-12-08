@@ -189,7 +189,11 @@ func normalizeFeedURL(raw string) (string, error) {
 		u.Path = "/"
 	}
 	u.Fragment = ""
-	return u.String(), nil
+	normalized := u.String()
+	if normalized == legacyHupuHotURL {
+		return hupuHomeURL, nil
+	}
+	return normalized, nil
 }
 
 func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchResult {
@@ -221,8 +225,12 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 
 	fetchURL := target.URL
 	zhihuHot := isZhihuHot(target.URL)
-	if zhihuHot {
+	hupuHome := target.URL == hupuHomeURL || target.URL == legacyHupuHotURL
+	switch {
+	case zhihuHot:
 		fetchURL = zhihuHotDataURL
+	case hupuHome:
+		fetchURL = hupuHomeURL
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
@@ -233,7 +241,7 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 	switch {
 	case zhihuHot:
 		request.Header.Set("Accept", "application/json")
-	case target.URL == hupuHotURL:
+	case hupuHome:
 		request.Header.Set("Accept", "text/html")
 	}
 	conditional(request)
@@ -272,9 +280,9 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 	case zhihuHot:
 		parse = parseZhihuHot
 		parseError = "暂时无法解析知乎热榜"
-	case target.URL == hupuHotURL:
-		parse = parseHupuHot
-		parseError = "暂时无法解析虎扑热榜"
+	case hupuHome:
+		parse = parseHupuHome
+		parseError = "暂时无法解析虎扑首页"
 	}
 	parsed, err := parse(bytes.NewReader(body))
 	if err != nil {

@@ -14,7 +14,9 @@ const (
 	zhihuHotURL       = "https://www.zhihu.com/hot"
 	legacyZhihuHotURL = "https://rsshub.rssforever.com/zhihu/hot"
 	zhihuHotDataURL   = "https://api.zhihu.com/topstory/hot-lists/total?limit=30&reverse_order=0"
-	hupuHotURL        = "https://m.hupu.com/hot"
+	hupuHomeURL       = "https://m.hupu.com/"
+	hupuHomeTitle     = "虎扑首页"
+	legacyHupuHotURL  = "https://m.hupu.com/hot"
 )
 
 func (s *store) seedFeeds(ctx context.Context, limit int) (int, error) {
@@ -56,7 +58,7 @@ ON CONFLICT(key) DO NOTHING`)
 	}
 	hot := []feed{
 		{URL: zhihuHotURL, Name: "知乎热榜", Group: "热榜", Limit: limit},
-		{URL: hupuHotURL, Name: "虎扑热榜", Group: "热榜", Limit: limit},
+		{URL: hupuHomeURL, Name: hupuHomeTitle, Group: "热榜", Limit: limit},
 	}
 	added, err := insertFeeds(ctx, tx, append(hot, tidings...))
 	if err != nil {

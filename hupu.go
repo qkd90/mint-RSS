@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -13,16 +12,15 @@ import (
 	"golang.org/x/net/html"
 )
 
-// 虎扑移动热榜以公开的首屏数据提供排行，转换后沿用普通订阅的存储流程。
-func parseHupuHot(reader io.Reader) (*gofeed.Feed, error) {
+// 手机首页公开的首屏数据按页面顺序给出帖子。
+func parseHupuHome(reader io.Reader) (*gofeed.Feed, error) {
 	var data struct {
 		Props struct {
 			PageProps struct {
-				Topics []struct {
-					ID   int64  `json:"tagId"`
-					Name string `json:"tagName"`
-					Rank int    `json:"rank"`
-					Heat int64  `json:"heat"`
+				Posts []struct {
+					ID    string `json:"tid"`
+					Title string `json:"title"`
+					Label string `json:"label"`
 				} `json:"res"`
 			} `json:"pageProps"`
 		} `json:"props"`
@@ -31,7 +29,7 @@ func parseHupuHot(reader io.Reader) (*gofeed.Feed, error) {
 	for {
 		kind := tokens.Next()
 		if kind == html.ErrorToken {
-			return nil, errors.New("虎扑热榜未返回首屏数据")
+			return nil, errors.New("虎扑首页未返回首屏数据")
 		}
 		if kind != html.StartTagToken {
 			continue
@@ -50,30 +48,30 @@ func parseHupuHot(reader io.Reader) (*gofeed.Feed, error) {
 		}
 		if found {
 			if tokens.Next() != html.TextToken {
-				return nil, errors.New("虎扑热榜首屏数据为空")
+				return nil, errors.New("虎扑首页首屏数据为空")
 			}
 			if err := json.Unmarshal(tokens.Raw(), &data); err != nil {
-				return nil, fmt.Errorf("读取虎扑热榜首屏数据: %w", err)
+				return nil, fmt.Errorf("读取虎扑首页首屏数据: %w", err)
 			}
 			break
 		}
 	}
 
-	result := &gofeed.Feed{Title: "虎扑热榜", Link: hupuHotURL}
-	for _, topic := range data.Props.PageProps.Topics {
-		name := strings.TrimSpace(topic.Name)
-		if topic.ID <= 0 || topic.Rank <= 0 || name == "" {
+	result := &gofeed.Feed{Title: hupuHomeTitle, Link: hupuHomeURL}
+	for _, post := range data.Props.PageProps.Posts {
+		id, err := strconv.ParseUint(post.ID, 10, 64)
+		title := strings.TrimSpace(post.Title)
+		if err != nil || id == 0 || title == "" {
 			continue
 		}
-		summary := fmt.Sprintf("热榜第 %d 名，热度 %d。", topic.Rank, topic.Heat)
-		search := "https://bbs.hupu.com/search?" + url.Values{"q": {name}, "sortby": {"general"}}.Encode()
+		link := fmt.Sprintf("%sbbs/%d.html", hupuHomeURL, id)
 		result.Items = append(result.Items, &gofeed.Item{
-			GUID: "hupu-hot:" + strconv.FormatInt(topic.ID, 10), Title: html.EscapeString(name),
-			Description: summary, Content: fmt.Sprintf(`<p>%s</p><p><a href="%s">在虎扑查看讨论</a></p>`, summary, html.EscapeString(search)),
+			GUID: link, Link: link, Title: html.EscapeString(title),
+			Description: html.EscapeString(strings.TrimSpace(post.Label)),
 		})
 	}
 	if len(result.Items) == 0 {
-		return nil, errors.New("虎扑热榜没有可读取的条目")
+		return nil, errors.New("虎扑首页没有可读取的帖子")
 	}
 	return result, nil
 }
