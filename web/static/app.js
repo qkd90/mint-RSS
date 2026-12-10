@@ -304,6 +304,72 @@ if (nextBatch && pullFeedback) {
   window.addEventListener("pageshow", resetPull);
 }
 
+const translateButton = document.querySelector("[data-translate]");
+if (translateButton) {
+  const content = document.querySelector(".reading-content");
+  const label = translateButton.querySelector("[data-translate-label]");
+  const clearError = () => content?.querySelector("[data-translate-error]")?.remove();
+  const showError = (message) => {
+    if (!content) return;
+    clearError();
+    const error = document.createElement("p");
+    error.className = "translate-error";
+    error.dataset.translateError = "";
+    error.setAttribute("role", "alert");
+    error.textContent = message;
+    content.append(error);
+  };
+  const renderTranslation = (text) => {
+    if (!content) return;
+    clearError();
+    let section = content.querySelector("[data-translation]");
+    if (!section) {
+      section = document.createElement("section");
+      section.className = "article-translation";
+      section.dataset.translation = "";
+      section.setAttribute("aria-label", "译文");
+      const caption = document.createElement("p");
+      caption.className = "translation-label";
+      caption.textContent = "译文";
+      section.append(caption);
+      content.append(section);
+    }
+    section.querySelector(".translation-body")?.remove();
+    const body = document.createElement("div");
+    body.className = "article-body translation-body";
+    for (const chunk of text.split(/\n{2,}/)) {
+      const paragraph = chunk.trim();
+      if (!paragraph) continue;
+      const element = document.createElement("p");
+      element.textContent = paragraph;
+      body.append(element);
+    }
+    section.append(body);
+  };
+  translateButton.addEventListener("click", async () => {
+    translateButton.disabled = true;
+    label.textContent = "翻译中…";
+    clearError();
+    try {
+      const response = await fetch(`/articles/${translateButton.dataset.translate}/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ csrf }).toString(),
+        signal: AbortSignal.timeout(300000),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.content) throw new Error(data.error || "翻译请求失败，请稍后重试");
+      renderTranslation(data.content);
+      label.textContent = "已翻译";
+    } catch (error) {
+      label.textContent = "翻译";
+      showError(error.name === "TimeoutError" ? "翻译超时，请稍后重试" : error.message);
+    } finally {
+      translateButton.disabled = false;
+    }
+  });
+}
+
 if (Number(body.dataset.pending) > 0) {
   const initialCheck = Number(body.dataset.lastCheck);
   const labels = document.querySelectorAll("[data-sync-label]");

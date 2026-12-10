@@ -8,8 +8,8 @@
   <meta name="theme-color" content="#123e31">
   <title>{{.Title}} | Mint RSS</title>
   <link rel="icon" href="/assets/mint.png" type="image/png">
-  <link rel="stylesheet" href="/assets/app.css?v=7">
-  <script src="/assets/app.js?v=7" defer></script>
+  <link rel="stylesheet" href="/assets/app.css?v=8">
+  <script src="/assets/app.js?v=8" defer></script>
 </head>
 <body data-pending="{{.Pending}}" data-last-check="{{.LastCheck}}" data-page="{{.Mode}}" data-csrf="{{.CSRF}}"{{if and (eq .Mode "reader") (not .Total) (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}} data-first-articles="true"{{end}}>
   <a class="skip-link" href="#main">跳到主要内容</a>

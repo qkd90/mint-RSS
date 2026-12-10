@@ -85,6 +85,7 @@
           </button>
         </form>
         {{if .Article.URL}}<a class="button button-quiet original-link" href="{{.Article.URL}}" target="_blank" rel="noopener noreferrer"><span class="icon i-external" aria-hidden="true"></span>原文</a>{{end}}
+        {{if .CanTranslate}}<button class="button button-quiet translate-button" type="button" data-translate="{{.Article.ID}}"{{if .Translation}} title="重新请求翻译"{{else}} title="用 QoderCN CLI 翻译成中文"{{end}}><span class="icon i-languages" aria-hidden="true"></span><span data-translate-label>{{if .Translation}}已翻译{{else}}翻译{{end}}</span></button>{{end}}
         {{if .ZhihuLoginURL}}<a class="button button-quiet" href="{{.ZhihuLoginURL}}" target="_blank" rel="noopener noreferrer" title="登录知乎后返回这个问题"><span class="icon i-external" aria-hidden="true"></span>登录知乎</a>{{end}}
       </div>
     </nav>
@@ -104,6 +105,12 @@
       <p class="article-body">{{.Article.Summary}}</p>
       {{else}}
       <p class="reading-muted">这个订阅只提供了文章标题。{{if .Article.URL}}可以打开原文阅读。{{end}}</p>
+      {{end}}
+      {{if .Translation}}
+      <section class="article-translation" data-translation aria-label="译文">
+        <p class="translation-label">译文</p>
+        <div class="article-body translation-body">{{range paragraphs .Translation}}<p>{{.}}</p>{{end}}</div>
+      </section>
       {{end}}
     </article>
     {{else}}

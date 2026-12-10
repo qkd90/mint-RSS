@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"database/sql"
 	"embed"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,6 +32,10 @@ type webApp struct {
 	views  *template.Template
 	assets fs.FS
 	limit  int
+
+	translator     *translator
+	translateMu    sync.Mutex
+	translateLocks map[int64]*sync.Mutex
 }
 
 type feedGroup struct {
@@ -70,6 +76,8 @@ type page struct {
 	CSRF             string
 	PinnedCollection bool
 	OpenSidebar      bool
+	CanTranslate     bool
+	Translation      string
 }
 
 func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*webApp, error) {
@@ -108,6 +116,15 @@ func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*web
 			filter.Page++
 			return readerURL(filter, 0)
 		},
+		"paragraphs": func(text string) []string {
+			var paragraphs []string
+			for _, part := range strings.Split(text, "\n\n") {
+				if part = strings.TrimSpace(part); part != "" {
+					paragraphs = append(paragraphs, part)
+				}
+			}
+			return paragraphs
+		},
 	}
 	views, err := template.New("mint").Funcs(funcs).ParseFS(webFiles, "web/*.html")
 	if err != nil {
@@ -117,7 +134,10 @@ func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*web
 	if err != nil {
 		return nil, err
 	}
-	return &webApp{store: s, worker: r, views: views, assets: assets, limit: limit}, nil
+	return &webApp{
+		store: s, worker: r, views: views, assets: assets, limit: limit,
+		translator: newTranslator(), translateLocks: make(map[int64]*sync.Mutex),
+	}, nil
 }
 
 func (a *webApp) routes(user, passphrase string) http.Handler {
@@ -131,6 +151,7 @@ func (a *webApp) routes(user, passphrase string) http.Handler {
 	mux.HandleFunc("GET "+zhihuRSSPath, a.zhihuAnswersRSS)
 	mux.HandleFunc("POST /refresh", a.refresh)
 	mux.HandleFunc("POST /articles/{id}/state", a.articleState)
+	mux.HandleFunc("POST /articles/{id}/translate", a.translateArticle)
 	mux.HandleFunc("GET /subscriptions", a.subscriptions)
 	mux.HandleFunc("GET /subscriptions/new", a.subscriptions)
 	mux.HandleFunc("POST /subscriptions/new", a.addFeed)
@@ -277,6 +298,18 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 			data.Selected, data.Article = id, detail
 			data.ArticleHTML = template.HTML(detail.Content) // 正文在写入 SQLite 前经过 HTML 白名单处理。
 			data.ZhihuLoginURL = zhihuLoginURL(detail.URL)
+			content := detail.Content
+			if strings.TrimSpace(plainTextHTML(content)) == "" {
+				content = detail.Summary
+			}
+			data.CanTranslate = a.translator.available() && foreignArticle(detail.Title, content)
+			if data.CanTranslate {
+				if translation, err := a.store.translation(r.Context(), id); err == nil {
+					data.Translation = translation
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					slog.Warn("读取文章译文失败", "article_id", id, "error", err)
+				}
+			}
 			if data.ShowArticle && r.Method == http.MethodGet {
 				if err := a.store.recordArticleView(r.Context(), id); err != nil {
 					slog.Warn("保存文章浏览记录失败", "article_id", id, "error", err)
@@ -648,6 +681,94 @@ func (a *webApp) articleState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, readerURL(readFilter(r.PostForm), id), http.StatusSeeOther)
+}
+
+func (a *webApp) translateArticle(w http.ResponseWriter, r *http.Request) {
+	fail := func(status int, message string) {
+		writeJSON(w, status, map[string]string{"error": message})
+	}
+	if !a.translator.available() {
+		fail(http.StatusServiceUnavailable, "未找到 QoderCN CLI，请安装并登录 qodercn 后重启 Mint RSS")
+		return
+	}
+	id := positiveID(r.PathValue("id"))
+	if id == 0 {
+		fail(http.StatusNotFound, "文章不存在")
+		return
+	}
+	detail, err := a.store.article(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(http.StatusNotFound, "文章不存在")
+		return
+	}
+	if err != nil {
+		slog.Error("读取待翻译文章失败", "article_id", id, "error", err)
+		fail(http.StatusInternalServerError, "暂时无法读取文章")
+		return
+	}
+	if translation, err := a.store.translation(r.Context(), id); err == nil {
+		writeJSON(w, http.StatusOK, map[string]string{"content": translation})
+		return
+	}
+	content := detail.Content
+	if strings.TrimSpace(plainTextHTML(content)) == "" {
+		content = detail.Summary
+	}
+	if !foreignArticle(detail.Title, content) {
+		fail(http.StatusUnprocessableEntity, "这篇文章看起来已经是中文，无需翻译")
+		return
+	}
+	text := plainTextHTML(content)
+	if text == "" {
+		text = detail.Title
+	}
+
+	unlock := a.lockTranslation(id)
+	defer unlock()
+	// 拿到锁后重新检查，可能其他请求刚刚完成了翻译。
+	if translation, err := a.store.translation(r.Context(), id); err == nil {
+		writeJSON(w, http.StatusOK, map[string]string{"content": translation})
+		return
+	}
+	// 翻译可能超过服务器默认写超时，单独放宽这个响应的截止时间。
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(translateTimeout + 30*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Debug("无法延长翻译响应截止时间", "error", err)
+	}
+	// 即使用户关闭页面也让翻译跑完，结果会写入数据库复用。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), translateTimeout)
+	defer cancel()
+	translation, err := a.translator.translate(ctx, detail.Title, trimRunes(text, translateMaxRunes))
+	if err != nil {
+		slog.Warn("翻译文章失败", "article_id", id, "error", err)
+		fail(http.StatusBadGateway, err.Error())
+		return
+	}
+	if err := a.store.saveTranslation(context.WithoutCancel(r.Context()), id, translation); err != nil {
+		slog.Error("保存文章译文失败", "article_id", id, "error", err)
+		fail(http.StatusInternalServerError, "译文已生成但保存失败，请稍后重试")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"content": translation})
+}
+
+func (a *webApp) lockTranslation(id int64) func() {
+	a.translateMu.Lock()
+	lock, ok := a.translateLocks[id]
+	if !ok {
+		lock = &sync.Mutex{}
+		a.translateLocks[id] = lock
+	}
+	a.translateMu.Unlock()
+	lock.Lock()
+	return lock.Unlock
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		slog.Debug("JSON 响应中断", "error", err)
+	}
 }
 
 func (a *webApp) status(w http.ResponseWriter, r *http.Request) {

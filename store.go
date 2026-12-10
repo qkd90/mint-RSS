@@ -254,7 +254,12 @@ CREATE TABLE IF NOT EXISTS article_views (
 	article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
 	viewed_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS article_views_latest ON article_views(viewed_at DESC, article_id DESC);`); err != nil {
+CREATE INDEX IF NOT EXISTS article_views_latest ON article_views(viewed_at DESC, article_id DESC);
+CREATE TABLE IF NOT EXISTS translations (
+	article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+	content TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);`); err != nil {
 		return err
 	}
 	// 换源时沿用订阅 ID，让原有文章、收藏和设置继续可用。
@@ -711,6 +716,20 @@ func (s *store) recordArticleView(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO article_views(article_id, viewed_at) VALUES (?, ?)
 ON CONFLICT(article_id) DO UPDATE SET viewed_at=max(article_views.viewed_at, excluded.viewed_at)`, id, time.Now().UnixMicro())
+	return err
+}
+
+func (s *store) translation(ctx context.Context, id int64) (string, error) {
+	var content string
+	err := s.db.QueryRowContext(ctx, "SELECT content FROM translations WHERE article_id=?", id).Scan(&content)
+	return content, err
+}
+
+func (s *store) saveTranslation(ctx context.Context, id int64, content string) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO translations(article_id, content, created_at) VALUES (?, ?, ?)
+ON CONFLICT(article_id) DO UPDATE SET content=excluded.content, created_at=excluded.created_at`,
+		id, content, time.Now().Unix())
 	return err
 }
 

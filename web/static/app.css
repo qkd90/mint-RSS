@@ -84,6 +84,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .i-upload::before { content: "\e19e"; }
 .i-trash::before { content: "\e18e"; }
 .i-logout::before { content: "\e10e"; }
+.i-languages::before { content: "\e0fe"; }
 
 .button, .icon-button {
   display: inline-flex;
@@ -411,6 +412,11 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .article-body table { max-width: 100%; display: block; overflow-x: auto; }
 .article-body td, .article-body th { padding: var(--space-xs); border-bottom: 1px solid var(--color-rule); }
 .reading-muted { color: var(--color-muted); font-size: var(--text-md); }
+.article-translation { margin-top: 44px; border-top: var(--rule-heavy) solid var(--color-rail); padding-top: var(--space-lg); }
+.translation-label { display: flex; align-items: center; gap: var(--space-sm); margin: 0 0 var(--space-md); color: var(--color-accent); font: 700 var(--text-sm)/1.4 var(--font-display); letter-spacing: 0.08em; }
+.translation-label::after { content: ""; flex: 1; height: 1px; background: var(--color-rule); }
+.translate-error { margin-top: var(--space-lg); border-inline-start: 2px solid var(--color-error); background: var(--color-error-paper); color: var(--color-error); padding: var(--space-sm); font-size: var(--text-sm); }
+.translate-button[disabled] { opacity: 0.7; cursor: progress; }
 
 .reader-empty { padding: clamp(32px, 6vw, 92px) var(--reading-gutter) var(--space-xl); width: 100%; max-width: 650px; margin-inline: auto; }
 .empty-lead { padding-top: var(--space-lg); border-top: var(--rule-heavy) solid var(--color-rail); }
