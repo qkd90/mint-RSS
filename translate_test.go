@@ -23,6 +23,15 @@ func TestMain(m *testing.M) {
 }
 
 func helperTranslateCLI() {
+	if len(os.Args) == 2 && os.Args[1] == "login" {
+		os.Stdout.WriteString("  https://example.com/device/selectAccounts?challenge=fixture&nonce=demo\n")
+		os.Stdout.WriteString("  https://qoder.cn/device/selectAccounts?challenge=fixture&nonce=demo&machine_token=fixture-only\n")
+		return
+	}
+	if os.Getenv("MINT_TRANSLATE_HELPER_NO_LOGIN") == "1" {
+		os.Stderr.WriteString("Not logged in · Please run /login\n")
+		os.Exit(1)
+	}
 	input, _ := io.ReadAll(os.Stdin)
 	text := string(input)
 	if _, after, found := strings.Cut(text, "正文：\n"); found {
@@ -190,6 +199,22 @@ func TestTranslateArticleEndpoint(t *testing.T) {
 		req.AddCookie(pageTokens[0])
 		return record(req)
 	}
+	t.Setenv("MINT_TRANSLATE_HELPER_NO_LOGIN", "1")
+	needLogin := translate(englishID)
+	var authorization struct {
+		LoginURL string `json:"login_url"`
+	}
+	if needLogin.Code != http.StatusServiceUnavailable || json.Unmarshal(needLogin.Body.Bytes(), &authorization) != nil ||
+		authorization.LoginURL != "https://qoder.cn/device/selectAccounts?challenge=fixture&nonce=demo" {
+		t.Fatalf("Qoder CN 未登录时应返回官方授权链接: %d %s", needLogin.Code, needLogin.Body.String())
+	}
+	publicReq := httptest.NewRequest(http.MethodPost, "/articles/"+strconv.FormatInt(englishID, 10)+"/translate", nil)
+	public := httptest.NewRecorder()
+	app.routes("", "").ServeHTTP(public, publicReq)
+	if public.Code != http.StatusServiceUnavailable || strings.Contains(public.Body.String(), "login_url") || !strings.Contains(public.Body.String(), "qodercn login") {
+		t.Fatalf("未启用网页登录时应提示从终端授权: %d %s", public.Code, public.Body.String())
+	}
+	t.Setenv("MINT_TRANSLATE_HELPER_NO_LOGIN", "0")
 	first := translate(englishID)
 	var payload struct {
 		Content string `json:"content"`

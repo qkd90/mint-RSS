@@ -152,11 +152,10 @@ printf '==> 项目 %s，当前容器和数据卷\n%s\n%s\n' "$project" "$old_con
 if [[ "$mode" == --plan ]]; then exit 0; fi
 
 current_image=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)
-if [[ -n "$current_image" && "$current_image" != "$image_id" ]]; then
-    printf '极空间上已有内容不同的同版本镜像 %s，请递增版本后打包\n' "$image" >&2
-    exit 1
-fi
-if [[ -z "$current_image" ]]; then
+if [[ "$current_image" != "$image_id" ]]; then
+    if [[ -n "$current_image" ]]; then
+        printf '==> 同名镜像 %s 内容不同，覆盖导入\n' "$image"
+    fi
     docker image load -i "$archive"
 fi
 if [[ "$(docker image inspect --format '{{.Id}}' "$image")" != "$image_id" ]]; then
@@ -189,6 +188,7 @@ fi
 
 for old in $(sort -u <<< "$old_images"); do
     if [[ "$old" == "$image_id" ]] || ! tags=$(docker image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "$old" 2>/dev/null); then continue; fi
+    tags=$(grep -v '^<none>:<none>$' <<< "$tags" || true)
     if [[ -n "$(docker ps -aq --filter "ancestor=$old")" ]]; then continue; fi
     for tag in $tags; do
         if [[ "$tag" != mint-rss:* ]] || ! older_version "${tag#mint-rss:}"; then continue 2; fi

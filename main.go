@@ -21,6 +21,12 @@ const (
 	maxFetchLimit     = 1000
 )
 
+// 打包脚本通过 -ldflags -X 注入，页面和 /healthz 用来确认部署是否生效。
+var (
+	buildVersion = "dev"
+	buildTime    = ""
+)
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
 		_, port, err := net.SplitHostPort(env("MINT_LISTEN", defaultListenAddr))

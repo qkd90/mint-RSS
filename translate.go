@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -20,7 +23,10 @@ import (
 const (
 	translateTimeout  = 4 * time.Minute
 	translateMaxRunes = 15000
+	qoderLoginTimeout = 6 * time.Minute
 )
+
+var errQoderLoginRequired = errors.New("Qoder CN 尚未登录")
 
 // translatePrompt 只把正文交给模型，标题作为上下文参考。
 const translatePrompt = `把用户提供的内容翻译成简体中文。内容开头是「标题：」和「正文：」，标题仅用于理解上下文。
@@ -34,6 +40,15 @@ const translatePrompt = `把用户提供的内容翻译成简体中文。内容�
 type translator struct {
 	cli   string
 	model string
+
+	loginMu sync.Mutex
+	login   *qoderLogin
+}
+
+type qoderLogin struct {
+	ready chan struct{}
+	url   string
+	err   error
 }
 
 // newTranslator 探测可用的 QoderCN CLI，找不到时翻译按钮不显示。
@@ -101,13 +116,84 @@ func (t *translator) command(ctx context.Context, args []string) *exec.Cmd {
 	return exec.CommandContext(ctx, t.cli, args...)
 }
 
+// loginURL 复用等待授权的 CLI 进程，让同一个授权链接在文章间可用。
+func (t *translator) loginURL(ctx context.Context) (string, error) {
+	t.loginMu.Lock()
+	attempt := t.login
+	if attempt == nil {
+		loginCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), qoderLoginTimeout)
+		cmd := t.command(loginCtx, []string{"login"})
+		cmd.Dir = os.TempDir()
+		cmd.SysProcAttr = cliSysProcAttr()
+		cmd.Env = append(cliEnv(), "CI=true")
+		stdout, err := cmd.StdoutPipe()
+		if err == nil {
+			err = cmd.Start()
+		}
+		if err != nil {
+			cancel()
+			t.loginMu.Unlock()
+			return "", fmt.Errorf("启动 Qoder CN 登录: %w", err)
+		}
+		attempt = &qoderLogin{ready: make(chan struct{})}
+		t.login = attempt
+		go func() {
+			defer cancel()
+			scanner := bufio.NewScanner(stdout)
+			for scanner.Scan() {
+				if attempt.url != "" {
+					continue
+				}
+				line := strings.TrimSpace(ansiPattern.ReplaceAllString(scanner.Text(), ""))
+				link, err := url.Parse(line)
+				if err != nil || link.Scheme != "https" || link.Host != "qoder.cn" || link.User != nil || link.Path != "/device/selectAccounts" {
+					continue
+				}
+				query := link.Query()
+				if query.Get("challenge") == "" || query.Get("nonce") == "" {
+					continue
+				}
+				// 浏览器可以用账号直接授权，设备令牌由 CLI 保管。
+				query.Del("machine_token")
+				link.RawQuery = query.Encode()
+				attempt.url = link.String()
+				close(attempt.ready)
+			}
+			if scanner.Err() != nil {
+				cancel()
+			}
+			waitErr := cmd.Wait()
+			t.loginMu.Lock()
+			t.login = nil
+			t.loginMu.Unlock()
+			if attempt.url == "" {
+				attempt.err = errors.New("Qoder CN 未返回授权链接")
+				if waitErr != nil {
+					attempt.err = fmt.Errorf("Qoder CN 登录退出: %w", waitErr)
+				}
+				close(attempt.ready)
+			}
+		}()
+	}
+	t.loginMu.Unlock()
+
+	wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	select {
+	case <-attempt.ready:
+		return attempt.url, attempt.err
+	case <-wait.Done():
+		return "", errors.New("等待 Qoder CN 授权链接超时")
+	}
+}
+
 // translate 通过 QoderCN CLI 的非交互模式翻译一段文本。文章放在标准输入里，
 // 避免长文本触及命令行参数长度上限。
 func (t *translator) translate(ctx context.Context, title, text string) (string, error) {
 	if !t.available() {
 		return "", errors.New("未找到 QoderCN CLI，请安装并登录 qodercn 后重启 Mint RSS")
 	}
-	args := []string{"-p", translatePrompt, "--output-format", "json", "--tools", "", "--no-session-persistence"}
+	args := []string{"-p", translatePrompt, "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence"}
 	if t.model != "" {
 		args = append(args, "-m", t.model)
 	}
@@ -120,7 +206,11 @@ func (t *translator) translate(ctx context.Context, title, text string) (string,
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	var translation string
+	err := cmd.Run()
+	if err == nil {
+		translation, err = parseCLIOutput(stdout.Bytes())
+	} else {
 		if ctx.Err() != nil {
 			return "", errors.New("翻译超时，请稍后重试")
 		}
@@ -131,9 +221,15 @@ func (t *translator) translate(ctx context.Context, title, text string) (string,
 		if message == "" {
 			message = err.Error()
 		}
-		return "", fmt.Errorf("QoderCN CLI 调用失败：%s", message)
+		err = fmt.Errorf("QoderCN CLI 调用失败：%s", message)
 	}
-	return parseCLIOutput(stdout.Bytes())
+	if err != nil {
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "not logged in") || strings.Contains(message, "please run /login") {
+			return "", errQoderLoginRequired
+		}
+	}
+	return translation, err
 }
 
 // parseCLIOutput 解析 `--output-format json` 的结果，兼容最后一行才是 JSON 的情况。

@@ -32,6 +32,9 @@ type webApp struct {
 	views  *template.Template
 	assets fs.FS
 	limit  int
+	// 打包时注入的版本与构建时间，用于在页面和 /healthz 确认部署生效。
+	version string
+	builtAt string
 
 	translator     *translator
 	translateMu    sync.Mutex
@@ -74,6 +77,8 @@ type page struct {
 	Error            string
 	CanLogout        bool
 	CSRF             string
+	BuildVersion     string
+	BuildTime        string
 	PinnedCollection bool
 	OpenSidebar      bool
 	CanTranslate     bool
@@ -136,6 +141,7 @@ func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*web
 	}
 	return &webApp{
 		store: s, worker: r, views: views, assets: assets, limit: limit,
+		version: buildVersion, builtAt: buildTime,
 		translator: newTranslator(), translateLocks: make(map[int64]*sync.Mutex),
 	}, nil
 }
@@ -172,7 +178,7 @@ func (a *webApp) routes(user, passphrase string) http.Handler {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		w.Write([]byte("ok\n"))
+		w.Write([]byte(strings.TrimSpace("ok "+buildVersion+" "+buildTime) + "\n"))
 	})
 
 	protected := a.protectForms(auth.protect(mux))
@@ -738,6 +744,19 @@ func (a *webApp) translateArticle(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), translateTimeout)
 	defer cancel()
 	translation, err := a.translator.translate(ctx, detail.Title, trimRunes(text, translateMaxRunes))
+	if errors.Is(err, errQoderLoginRequired) {
+		reply := map[string]string{"error": "Qoder CN 尚未登录，请在运行 Mint RSS 的环境中执行 qodercn login 后重试"}
+		if signedIn, _ := r.Context().Value(browserSession{}).(bool); signedIn {
+			if loginURL, loginErr := a.translator.loginURL(r.Context()); loginErr == nil {
+				reply["error"] = "请用现有 Qoder CN 账号授权，完成后再次点击翻译。"
+				reply["login_url"] = loginURL
+			} else {
+				slog.Warn("获取 Qoder CN 授权链接失败", "error", loginErr)
+			}
+		}
+		writeJSON(w, http.StatusServiceUnavailable, reply)
+		return
+	}
 	if err != nil {
 		slog.Warn("翻译文章失败", "article_id", id, "error", err)
 		fail(http.StatusBadGateway, err.Error())
@@ -790,6 +809,8 @@ func (a *webApp) status(w http.ResponseWriter, r *http.Request) {
 func (a *webApp) render(w http.ResponseWriter, r *http.Request, data page, status int) {
 	data.CanLogout, _ = r.Context().Value(browserSession{}).(bool)
 	data.CSRF = a.csrfToken(w, r)
+	data.BuildVersion = a.version
+	data.BuildTime = a.builtAt
 	message := r.URL.Query().Get("notice")
 	data.OpenSidebar = message == "pinned" || message == "unpinned"
 	a.renderTemplate(w, r, "page", data, status)

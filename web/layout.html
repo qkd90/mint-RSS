@@ -8,8 +8,8 @@
   <meta name="theme-color" content="#123e31">
   <title>{{.Title}} | Mint RSS</title>
   <link rel="icon" href="/assets/mint.png" type="image/png">
-  <link rel="stylesheet" href="/assets/app.css?v=8">
-  <script src="/assets/app.js?v=8" defer></script>
+  <link rel="stylesheet" href="/assets/app.css?v=10">
+  <script src="/assets/app.js?v=10" defer></script>
 </head>
 <body data-pending="{{.Pending}}" data-last-check="{{.LastCheck}}" data-page="{{.Mode}}" data-csrf="{{.CSRF}}"{{if and (eq .Mode "reader") (not .Total) (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}} data-first-articles="true"{{end}}>
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -142,6 +142,7 @@
       {{if .LastCheck}}<span class="sync-detail">最近检查 {{clock .LastCheck}}</span>{{end}}
     </div>
   </div>
+  <div class="build-info" title="当前运行的构建">{{.BuildVersion}}{{if .BuildTime}} · {{.BuildTime}}{{end}}</div>
 </div>
 {{end}}
 

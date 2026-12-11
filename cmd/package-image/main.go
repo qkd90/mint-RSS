@@ -25,7 +25,7 @@ import (
 
 const (
 	imageName       = "mint-rss"
-	version         = "v1.4"
+	version         = "v1.7"
 	imageTag        = imageName + ":" + version
 	imageArch       = "amd64"
 	imageArchive    = imageName + "-" + version + ".tar"
@@ -78,6 +78,10 @@ func packageImage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	base, qoder, err := downloadRuntime(ctx)
+	if err != nil {
+		return err
+	}
 	executable := filepath.Join(stage, "mint-rss")
 	goCommand := "go"
 	buildEnv := append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+imageArch)
@@ -90,7 +94,9 @@ func packageImage(ctx context.Context) error {
 		buildEnv = append(buildEnv, "GOTOOLCHAIN=local")
 	}
 	fmt.Printf("构建 linux/%s\n", imageArch)
-	build := exec.CommandContext(ctx, goCommand, "build", "-trimpath", "-ldflags=-s -w", "-o", executable, ".")
+	// 版本和构建时间写入二进制，部署后可在页面侧栏和 /healthz 核对；时间用 ISO 形式避免空格引号问题。
+	ldflags := fmt.Sprintf("-s -w -X main.buildVersion=%s -X main.buildTime=%s", version, time.Now().Format("2006-01-02T15:04"))
+	build := exec.CommandContext(ctx, goCommand, "build", "-trimpath", "-ldflags="+ldflags, "-o", executable, ".")
 	build.Env = buildEnv
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {
@@ -101,7 +107,7 @@ func packageImage(ctx context.Context) error {
 		return err
 	}
 	stagedArchive := filepath.Join(stage, imageArchive)
-	hash, err := writeImage(stagedArchive, binary, certificates)
+	hash, err := writeImage(stagedArchive, binary, certificates, base, qoder)
 	if err != nil {
 		return fmt.Errorf("生成 %s: %w", imageArchive, err)
 	}
@@ -204,7 +210,7 @@ func downloadCA(ctx context.Context) ([]byte, error) {
 	return certificates, nil
 }
 
-func writeImage(path string, binary, certificates []byte) (string, error) {
+func writeImage(path string, binary, certificates, base, qoder []byte) (string, error) {
 	var layer bytes.Buffer
 	diff := sha256.New()
 	compressed := gzip.NewWriter(&layer)
@@ -215,6 +221,7 @@ func writeImage(path string, binary, certificates []byte) (string, error) {
 		{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0755},
 		{Name: "etc/ssl/", Typeflag: tar.TypeDir, Mode: 0755},
 		{Name: "etc/ssl/certs/", Typeflag: tar.TypeDir, Mode: 0755},
+		{Name: "usr/share/doc/qodercn/", Typeflag: tar.TypeDir, Mode: 0755},
 	} {
 		if err := fs.WriteHeader(&dir); err != nil {
 			return "", err
@@ -223,6 +230,7 @@ func writeImage(path string, binary, certificates []byte) (string, error) {
 	err := errors.Join(
 		addFile(fs, "mint-rss", 0755, binary),
 		addFile(fs, caPath, 0644, certificates),
+		addQoderFiles(fs, qoder),
 		fs.Close(), compressed.Close(),
 	)
 	if err != nil {
@@ -232,10 +240,10 @@ func writeImage(path string, binary, certificates []byte) (string, error) {
 	config, err := json.Marshal(map[string]any{
 		"architecture": imageArch,
 		"os":           "linux",
-		"rootfs":       map[string]any{"type": "layers", "diff_ids": []string{fmt.Sprintf("sha256:%x", diff.Sum(nil))}},
+		"rootfs":       map[string]any{"type": "layers", "diff_ids": []string{debianDiffID, fmt.Sprintf("sha256:%x", diff.Sum(nil))}},
 		"config": map[string]any{
 			"User":         "65532:65532",
-			"Env":          []string{"MINT_LISTEN=:8080", "MINT_DB=/data/mint-rss.db"},
+			"Env":          []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/data", "MINT_LISTEN=:8080", "MINT_DB=/data/mint-rss.db"},
 			"Labels":       map[string]string{"org.opencontainers.image.version": version},
 			"Entrypoint":   []string{"/mint-rss"},
 			"ExposedPorts": map[string]struct{}{"8080/tcp": {}},
@@ -252,9 +260,10 @@ func writeImage(path string, binary, certificates []byte) (string, error) {
 		return "", err
 	}
 	configPath := fmt.Sprintf("%x.json", sha256.Sum256(config))
+	basePath := debianLayerHash + ".tar.gz"
 	layerPath := fmt.Sprintf("%x.tar.gz", sha256.Sum256(layer.Bytes()))
 	manifest, err := json.Marshal([]map[string]any{{
-		"Config": configPath, "RepoTags": []string{imageTag}, "Layers": []string{layerPath},
+		"Config": configPath, "RepoTags": []string{imageTag}, "Layers": []string{basePath, layerPath},
 	}})
 	if err != nil {
 		return "", err
@@ -268,6 +277,7 @@ func writeImage(path string, binary, certificates []byte) (string, error) {
 	archive := tar.NewWriter(io.MultiWriter(file, sum))
 	err = errors.Join(
 		addFile(archive, configPath, 0644, config),
+		addFile(archive, basePath, 0644, base),
 		addFile(archive, layerPath, 0644, layer.Bytes()),
 		addFile(archive, "manifest.json", 0644, manifest),
 		archive.Close(), file.Close(),

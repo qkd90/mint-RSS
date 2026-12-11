@@ -272,6 +272,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .sync-info .icon { font-size: 15px; color: var(--color-lime); margin-block-start: 2px; }
 .sync-label { display: block; font-size: var(--text-xs); }
 .sync-detail { display: block; color: var(--color-rail-muted); font-size: var(--text-xs); }
+.build-info { margin: var(--space-sm) var(--space-sm) 0; color: var(--color-rail-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 
 .topbar {
   display: flex;
@@ -378,6 +379,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .reading-page { min-width: 0; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .reading-tools {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--space-sm);
   align-items: center;
@@ -412,10 +414,11 @@ a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visibl
 .article-body table { max-width: 100%; display: block; overflow-x: auto; }
 .article-body td, .article-body th { padding: var(--space-xs); border-bottom: 1px solid var(--color-rule); }
 .reading-muted { color: var(--color-muted); font-size: var(--text-md); }
-.article-translation { margin-top: 44px; border-top: var(--rule-heavy) solid var(--color-rail); padding-top: var(--space-lg); }
+.article-translation { margin-top: 44px; border-top: var(--rule-heavy) solid var(--color-rail); padding-top: var(--space-lg); scroll-margin-block-start: calc(var(--reader-stick, 0px) + 72px); }
 .translation-label { display: flex; align-items: center; gap: var(--space-sm); margin: 0 0 var(--space-md); color: var(--color-accent); font: 700 var(--text-sm)/1.4 var(--font-display); letter-spacing: 0.08em; }
 .translation-label::after { content: ""; flex: 1; height: 1px; background: var(--color-rule); }
-.translate-error { margin-top: var(--space-lg); border-inline-start: 2px solid var(--color-error); background: var(--color-error-paper); color: var(--color-error); padding: var(--space-sm); font-size: var(--text-sm); }
+.translate-error { flex-basis: 100%; border-inline-start: 2px solid var(--color-error); background: var(--color-error-paper); color: var(--color-error); padding: var(--space-sm); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.translate-error a { color: var(--color-error); font-weight: 700; margin-inline-start: var(--space-xs); }
 .translate-button[disabled] { opacity: 0.7; cursor: progress; }
 
 .reader-empty { padding: clamp(32px, 6vw, 92px) var(--reading-gutter) var(--space-xl); width: 100%; max-width: 650px; margin-inline: auto; }

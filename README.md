@@ -18,7 +18,7 @@ Mint RSS 是用 Go 和 SQLite 编写的中文 RSS 阅读器。Go 服务提供页
 - **置顶合集**：订阅管理可生成置顶合集，汇总所有置顶源的文章，置顶变化后自动更新。
 - **订阅管理**：查看抓取状态，批量清理最近一次抓取失败或超时的订阅源。
 - **虎扑首页**：读取公开首页当次列出的帖子，显示标题和分区，原文直达对应帖子。
-- **文章翻译**：本机安装并登录 QoderCN CLI（qodercn）后，英文文章页右上角会出现「翻译」按钮。点击后用 QoderCN CLI 把正文翻译成简体中文，译文追加显示在英文下方，不替换原文。译文保存在 SQLite 里，再次打开直接展示。
+- **文章翻译**：通过 Qoder CN 账号把英文正文翻译成简体中文。译文追加显示在正文下方，并保存在 SQLite 中。Docker 镜像自带 QoderCN CLI。
 - **知乎热榜**：条目显示问题链接和回答数量。设置 `MINT_ZHIHU_ACCESS_SECRET` 后每次补充至多三条回答摘要，摘要可缓存复用；`/feeds/zhihu-hot.xml` 可供其他阅读器订阅。
 - **网页登录**：设置 `MINT_PASSWORD` 后启用网页登录和 HTTP Basic 认证，支持 365 天自动登录与续期，会话随 SQLite 持久化。
 - **配置**：环境变量可调端口、时区、默认抓取上限、局域网 RSSHub 订阅开关和预置来源开关等。
@@ -47,7 +47,7 @@ docker compose up -d
 
 在 Windows 的 Codex 桌面版打开 Mint RSS 项目后，选择「构造镜像」并点击运行。版本号在 `cmd/package-image/main.go` 的 `version` 常量里。发布新版时递增版本号，并同步 `compose.yaml` 的 `image` 和 `container_name`。打包生成 `dist/mint-rss-vX.Y.tar`，SHA-256 显示在运行日志里。镜像包成功生成后才会发布，同版包使用相同文件名，本机其他带版本号的包可用于回退。
 
-打包需要 Go 和网络连接以获取公开 CA 证书，无需本机运行 Docker 引擎。Windows 脚本会先查找 `GOROOT` 指向的 Go SDK，找不到时从 `PATH` 选择 Go。也可以在项目目录手动运行脚本。
+打包需要 Go 和网络连接，用于获取公开 CA 证书、Debian 运行时和 QoderCN CLI。打包程序可以在无 Docker 引擎的机器上运行。Windows 脚本会先查找 `GOROOT` 指向的 Go SDK，找不到时从 `PATH` 选择 Go。也可以在项目目录手动运行脚本。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./cmd/package-image/run.ps1
@@ -83,11 +83,19 @@ docker save -o mint-rss-vX.Y-arm64.tar mint-rss:vX.Y
 
 ### 文章翻译
 
-在运行 Mint RSS 的机器上安装 Qoder CN 的 [QoderCN CLI](https://qoder.cn) 并执行 `qodercn login` 登录后重启服务，英文文章页右上角的「原文」旁会出现「翻译」按钮。点击后服务端调用 CLI 的非交互模式（`-p --output-format json`）翻译正文，译文以「译文」区块追加显示在英文正文下方，原文保持不变。翻译可能需要几十秒，期间按钮显示「翻译中…」。
+英文文章页的「原文」旁有「翻译」按钮。译文生成后，阅读页会跳到正文下方的译文，并将译文写入 SQLite。翻译可能需要几十秒，期间按钮显示「翻译中…」。文章正文通过标准输入传给 CLI，翻译时禁用内置工具和 MCP。
 
-译文完成一次后保存在 SQLite 的 `translations` 表中，再次打开文章会直接渲染，也计入备份。服务在临时目录执行 CLI，并禁用其全部工具，文章正文通过标准输入传入。中文文章不会显示翻译按钮；请求失败（例如未登录 CLI）时页面会给出明确提示。
+使用 Mint RSS 网页账号登录后，如果容器中的 Qoder CN 尚未登录，点击「翻译」会在工具栏显示「打开 Qoder CN 授权页」。用现有账号完成浏览器授权，再点击一次「翻译」。授权链接过期后可以点击「翻译」重新获取。
 
-Docker 镜像不包含 QoderCN CLI，容器部署时翻译按钮不会出现。要在容器里使用翻译，需要自己构建镜像并安装、登录 CLI，再通过 `MINT_QODERCN_CLI` 指定路径。也可以在宿主机直接运行 `mint-rss` 使用完整功能。
+Docker 镜像已包含 Linux 版 QoderCN CLI。在 Docker 宿主机上执行下面的命令，将 `vX.Y` 换成正在运行的容器版本。
+
+```sh
+docker exec mint-rss-vX.Y qodercn login
+```
+
+在浏览器打开终端打印的链接，用已有 Qoder CN 账号授权。浏览器登录无需填写 API Key。登录状态保存在 `/data/.qoder-cn`，容器沿用原数据卷时，重启或升级后可继续使用。看到登录成功后即可回阅读页点击「翻译」。 [Qoder CN 登录文档](https://docs.qoder.cn/cli/authentication)
+
+直接运行 Mint RSS 时，在同一系统用户下安装 QoderCN CLI 并执行 `qodercn login`。安装后重启 Mint RSS，让服务找到新安装的 CLI。
 
 ### 知乎热榜回答
 
