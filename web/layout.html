@@ -8,19 +8,20 @@
   <meta name="theme-color" content="#123e31">
   <title>{{.Title}} | Mint RSS</title>
   <link rel="icon" href="/assets/mint.png" type="image/png">
-  <link rel="stylesheet" href="/assets/app.css?v=10">
-  <script src="/assets/app.js?v=10" defer></script>
+  <link rel="stylesheet" href="/assets/app.css?v=16">
+  <script src="/assets/app.js?v=15" defer></script>
 </head>
-<body data-pending="{{.Pending}}" data-last-check="{{.LastCheck}}" data-page="{{.Mode}}" data-csrf="{{.CSRF}}"{{if and (eq .Mode "reader") (not .Total) (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}} data-first-articles="true"{{end}}>
+<body data-pending="{{.Pending}}" data-last-check="{{.LastCheck}}" data-page="{{.Mode}}" data-csrf="{{.CSRF}}" data-translating="{{range .Translating}}{{.}} {{end}}"{{if and (eq .Mode "reader") (not .Total) (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}} data-first-articles="true"{{end}}>
   <a class="skip-link" href="#main">跳到主要内容</a>
   <div class="app-shell">
-    <aside class="side-rail" aria-label="阅读导航">
+    <aside class="side-rail" id="label-pane" aria-label="标签栏">
       <a class="brand" href="/" aria-label="Mint RSS 首页">
         <span class="brand-mark"><span class="icon i-rss" aria-hidden="true"></span></span>
         <span>Mint RSS</span>
       </a>
       {{template "navigation" .}}
       {{template "rail-footer" .}}
+      <div class="pane-resizer" data-resize-pane="rail" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="label-pane" aria-label="调整标签栏宽度" title="拖动调整标签栏宽度"></div>
     </aside>
     <div class="workspace">
       <header class="topbar">
@@ -70,7 +71,8 @@
         </div>
       </header>
       {{if .Notice}}<div class="notice" role="status"><span class="icon i-check" aria-hidden="true"></span>{{.Notice}}</div>{{end}}
-      {{if eq .Mode "reader"}}{{template "reader-page" .}}{{else}}{{template "management-page" .}}{{end}}
+      <div class="notice" data-translation-progress role="status" hidden></div>
+      {{if eq .Mode "reader"}}{{template "reader-page" .}}{{else if eq .Mode "models"}}{{template "models-page" .}}{{else}}{{template "management-page" .}}{{end}}
     </div>
   </div>
   <div class="feed-menu" id="feed-menu" role="menu" aria-label="订阅源操作" hidden>
@@ -90,7 +92,7 @@
     <li><a class="side-link" href="/" {{if and (eq .Mode "reader") (not .Filter.FeedID) (not .Filter.View) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-news" aria-hidden="true"></span><span>全部文章</span></a></li>
     <li><a class="side-link" href="/?view=unread" {{if and (eq .Mode "reader") (eq .Filter.View "unread") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-inbox" aria-hidden="true"></span><span>未读</span>{{if .Unread}}<span class="side-number">{{.Unread}}</span>{{end}}</a></li>
     <li><a class="side-link" href="/?view=starred" {{if and (eq .Mode "reader") (eq .Filter.View "starred") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-star" aria-hidden="true"></span><span>收藏</span>{{if .Starred}}<span class="side-number">{{.Starred}}</span>{{end}}</a></li>
-    <li><a class="side-link" href="/?view=recent" {{if and (eq .Mode "reader") (eq .Filter.View "recent") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-clock" aria-hidden="true"></span><span>最近浏览</span></a></li>
+    <li><a class="side-link" href="/?view=read" {{if and (eq .Mode "reader") (eq .Filter.View "read") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-read" aria-hidden="true"></span><span>已读</span></a></li>
     {{if .PinnedCollection}}<li><a class="side-link" href="/?view=pinned" {{if and (eq .Mode "reader") (eq .Filter.View "pinned") (not .Filter.FeedID) (not .Filter.Query)}}aria-current="page"{{end}}><span class="icon i-book" aria-hidden="true"></span><span>置顶合集</span></a></li>{{end}}
   </ul>
   <div class="subscription-nav">
@@ -130,6 +132,7 @@
 <div class="rail-footer">
   <nav aria-label="订阅操作">
     <a class="side-link" href="/subscriptions" {{if or (eq .Mode "manage") (eq .Mode "settings")}}aria-current="page"{{end}}><span class="icon i-settings" aria-hidden="true"></span><span>订阅管理</span></a>
+    <a class="side-link" href="/models" {{if eq .Mode "models"}}aria-current="page"{{end}}><span class="icon i-languages" aria-hidden="true"></span><span>模型管理</span></a>
     <a class="side-link" href="/subscriptions/import" {{if eq .Mode "import"}}aria-current="page"{{end}}><span class="icon i-upload" aria-hidden="true"></span><span>导入与导出</span></a>
     {{if .CanLogout}}
     <form method="post" action="/logout">{{template "csrf-field" .CSRF}}<button class="side-link rail-logout" type="submit"><span class="icon i-logout" aria-hidden="true"></span><span>退出登录</span></button></form>

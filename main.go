@@ -88,8 +88,9 @@ func run() error {
 	}
 
 	worker := &refresher{
-		store: store, client: feedClient(allowPrivate),
-		wake: make(chan struct{}, 1), zhihuAccessSecret: os.Getenv("MINT_ZHIHU_ACCESS_SECRET"),
+		store: store, client: feedClient(allowPrivate), wake: make(chan struct{}, 1),
+		historyWake:     make(chan struct{}, 1),
+		fullArticleWake: make(chan struct{}, 1), zhihuAccessSecret: os.Getenv("MINT_ZHIHU_ACCESS_SECRET"),
 	}
 	app, err := newWebApp(store, worker, limit, location)
 	if err != nil {

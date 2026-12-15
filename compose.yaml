@@ -1,7 +1,7 @@
 services:
   mint-rss:
-    container_name: mint-rss-v1.7
-    image: mint-rss:v1.7
+    container_name: mint-rss-v2.1
+    image: mint-rss:v2.1
     build: .
     pull_policy: never
     ports:

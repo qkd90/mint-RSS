@@ -11,6 +11,81 @@ document.addEventListener("keydown", (event) => {
 const body = document.body;
 const csrf = body.dataset.csrf || "";
 
+document.querySelectorAll("[data-resize-pane]").forEach((handle) => {
+  const pane = document.getElementById(handle.getAttribute("aria-controls"));
+  const isRail = handle.dataset.resizePane === "rail";
+  const shell = pane.closest(".app-shell");
+  const articlePane = document.getElementById("article-pane");
+  const workspace = shell.querySelector(".workspace");
+  const key = `mint-rss-${handle.dataset.resizePane}-width`;
+  const variable = `--user-${handle.dataset.resizePane}-width`;
+  const min = isRail ? 184 : 236;
+  let preferred = 0;
+  let drag = null;
+  try {
+    preferred = Number(localStorage.getItem(key)) || 0;
+  } catch {
+    // 浏览器限制存储时，仍可调整当前页面。
+  }
+  const limit = () => Math.max(min, isRail ?
+    Math.min(440, shell.clientWidth - (articlePane?.offsetWidth || 0) - 336) :
+    Math.min(740, workspace.clientWidth - 336));
+  const apply = (width) => {
+    const max = limit();
+    const value = Math.max(min, Math.min(max, Math.round(width)));
+    if (width > 0) shell.style.setProperty(variable, `${value}px`);
+    else shell.style.removeProperty(variable);
+    handle.setAttribute("aria-valuemin", String(min));
+    handle.setAttribute("aria-valuemax", String(max));
+    handle.setAttribute("aria-valuenow", String(pane.offsetWidth));
+    return value;
+  };
+  const save = (width) => {
+    preferred = width;
+    try {
+      if (width > 0) localStorage.setItem(key, String(width));
+      else localStorage.removeItem(key);
+    } catch {
+      // 当前页面已应用调整。
+    }
+  };
+  const sync = () => {
+    if (handle.offsetWidth && !drag) apply(preferred);
+  };
+  sync();
+  window.addEventListener("resize", sync);
+  handle.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    handle.focus({ preventScroll: true });
+    handle.setPointerCapture(event.pointerId);
+    drag = { x: event.clientX, width: pane.offsetWidth };
+    handle.dataset.dragging = "true";
+    body.classList.add("is-resizing");
+    event.preventDefault();
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (drag) apply(Math.max(min, drag.width + event.clientX - drag.x));
+  });
+  handle.addEventListener("lostpointercapture", () => {
+    if (!drag) return;
+    if (pane.offsetWidth !== drag.width) save(pane.offsetWidth);
+    drag = null;
+    delete handle.dataset.dragging;
+    body.classList.remove("is-resizing");
+  });
+  handle.addEventListener("keydown", (event) => {
+    const width = pane.offsetWidth;
+    const values = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: min, End: limit() };
+    if (!Object.hasOwn(values, event.key)) return;
+    event.preventDefault();
+    save(apply(values[event.key]));
+  });
+  handle.addEventListener("dblclick", () => {
+    save(0);
+    apply(0);
+  });
+});
+
 const groupsKey = "mint-rss-expanded-groups";
 const readExpandedGroups = () => {
   try {
@@ -304,81 +379,154 @@ if (nextBatch && pullFeedback) {
   window.addEventListener("pageshow", resetPull);
 }
 
+const toggleTranslation = document.querySelector("[data-toggle-translation]");
+toggleTranslation?.addEventListener("click", () => {
+  const hidden = document.querySelector(".reading-content").classList.toggle("hide-translation");
+  toggleTranslation.querySelector("[data-translate-label]").textContent = hidden ? "显示译文" : "隐藏译文";
+  toggleTranslation.setAttribute("aria-expanded", String(!hidden));
+});
+
 const translateButton = document.querySelector("[data-translate]");
-if (translateButton) {
-  const content = document.querySelector(".reading-content");
-  const label = translateButton.querySelector("[data-translate-label]");
+const translateLabel = translateButton?.querySelector("[data-translate-label]");
+const translateIdleLabel = translateLabel?.textContent;
+const translationProgress = document.querySelector("[data-translation-progress]");
+const translationKey = "mint-rss-translation-jobs";
+const translationJobs = new Map();
+try {
+  for (const [id, started] of JSON.parse(sessionStorage.getItem(translationKey) || "[]")) {
+    if (/^\d+$/.test(id) && Number.isFinite(started)) translationJobs.set(id, started);
+  }
+} catch {
+  // 页面仍可从服务端恢复进行中的任务。
+}
+for (const id of (body.dataset.translating || "").split(/\s+/).filter(Boolean)) {
+  if (!translationJobs.has(id)) translationJobs.set(id, Date.now());
+}
+
+const updateTranslationProgress = (updatePage = true) => {
+  try {
+    sessionStorage.setItem(translationKey, JSON.stringify([...translationJobs]));
+  } catch {
+    // 当前页仍会检查任务状态。
+  }
+  if (!updatePage) return;
+  const currentPending = translationJobs.has(translateButton?.dataset.translate);
+  if (translateButton) {
+    translateButton.disabled = currentPending;
+    translateButton.setAttribute("aria-busy", String(currentPending));
+    translateLabel.textContent = currentPending ? "翻译中…" : translateIdleLabel;
+  }
+  translationProgress.hidden = translationJobs.size <= Number(currentPending);
+  translationProgress.textContent = translationProgress.hidden ? "" : "翻译中…";
+};
+
+const showTranslationError = (id, message, loginURL) => {
+  if (id !== translateButton?.dataset.translate) {
+    if (!translationJobs.size) {
+      translationProgress.textContent = message;
+      translationProgress.hidden = false;
+    }
+    return;
+  }
   const error = document.querySelector("[data-translate-error]");
-  const message = error.querySelector("[data-translate-message]");
   const login = error.querySelector("[data-translate-login]");
-  const showError = (text, loginURL) => {
-    if (loginURL) {
-      login.href = loginURL;
-      login.hidden = false;
-    }
-    error.hidden = false;
-    message.textContent = text;
-  };
-  const renderTranslation = (text) => {
-    const section = document.createElement("section");
-    section.className = "article-translation";
-    section.dataset.translation = "";
-    section.setAttribute("aria-label", "译文");
-    const caption = document.createElement("p");
-    caption.className = "translation-label";
-    caption.textContent = "译文";
-    const body = document.createElement("div");
-    body.className = "article-body translation-body";
-    for (const chunk of text.split(/\n{2,}/)) {
-      const paragraph = chunk.trim();
-      if (!paragraph) continue;
-      const element = document.createElement("p");
-      element.textContent = paragraph;
-      body.append(element);
-    }
-    section.append(caption, body);
-    content.append(section);
-    section.scrollIntoView({ block: "start" });
-  };
-  translateButton.addEventListener("click", async () => {
-    const saved = content.querySelector("[data-translation]");
-    if (saved) {
-      saved.scrollIntoView({ block: "start" });
-      return;
-    }
-    translateButton.disabled = true;
-    label.textContent = "翻译中…";
-    error.hidden = true;
-    login.hidden = true;
-    login.removeAttribute("href");
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 300000);
+  error.querySelector("[data-translate-message]").textContent = message;
+  login.hidden = !loginURL;
+  if (loginURL) login.href = loginURL;
+  else login.removeAttribute("href");
+  error.hidden = false;
+};
+
+let translationTimer;
+const pollTranslationJobs = async () => {
+  const outcomes = await Promise.all([...translationJobs].map(async ([id, started]) => {
     try {
-      const response = await fetch(`/articles/${translateButton.dataset.translate}/translate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ csrf }).toString(),
-        signal: controller.signal,
-      });
+      const response = await fetch(`/articles/${id}/translation`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+      const job = await response.json();
+      if (job.state === "done" || job.state === "failed") return { id, ...job };
+      if (job.state === "idle" && Date.now() - started > 12000) {
+        return { id, state: "failed", error: "翻译任务未启动，请重新点击翻译" };
+      }
+    } catch {
+      // 连接短暂中断时保留等待状态，继续读取后台任务。
+    }
+    return null;
+  }));
+  const finished = outcomes.filter(Boolean);
+  finished.forEach(({ id }) => translationJobs.delete(id));
+  const needsReload = finished.some((job) => job.state === "done");
+  updateTranslationProgress(!needsReload);
+  if (needsReload) {
+    const currentDone = finished.some((job) => job.id === translateButton?.dataset.translate && job.state === "done");
+    const currentURL = currentDone ? translateButton.dataset.articleUrl : document.querySelector("[data-reader-url]")?.dataset.readerUrl;
+    if (currentURL) window.location.replace(currentURL);
+    else window.location.reload();
+    return;
+  }
+  finished.forEach((job) => showTranslationError(job.id, job.error, job.login_url));
+  translationTimer = undefined;
+  scheduleTranslationPoll();
+};
+
+const scheduleTranslationPoll = () => {
+  if (translationJobs.size && translationTimer === undefined) {
+    translationTimer = setTimeout(pollTranslationJobs, 1200);
+  }
+};
+
+translateButton?.addEventListener("click", async () => {
+  const id = translateButton.dataset.translate;
+  translationJobs.set(id, Date.now());
+  document.querySelector("[data-translate-error]").hidden = true;
+  updateTranslationProgress();
+  scheduleTranslationPoll();
+  try {
+    const response = await fetch(`/articles/${id}/translate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf }).toString(),
+      keepalive: true,
+    });
+    if (!response.ok) {
       const data = response.headers.get("content-type")?.includes("application/json") ? await response.json() : {};
-      if (!response.ok || !data.content) {
-        let fallback = "翻译请求失败，请稍后重试";
-        if (response.status === 401) fallback = "Mint RSS 登录已过期，请刷新页面后重新登录";
-        if (response.status === 403) fallback = "表单校验失败，请刷新页面后再试";
-        showError(data.error || fallback, data.login_url);
+      translationJobs.delete(id);
+      updateTranslationProgress();
+      showTranslationError(id, data.error || "翻译请求失败，请刷新页面后重试", data.login_url);
+    }
+  } catch {
+    // 页面切换可能中断响应，后台任务状态由轮询确认。
+  }
+});
+updateTranslationProgress();
+scheduleTranslationPoll();
+
+const historyForm = document.querySelector("[data-history-sync]");
+if (historyForm?.querySelector("button").disabled) {
+  const message = document.querySelector("[data-history-status]");
+  const pollHistory = async () => {
+    try {
+      const response = await fetch(historyForm.action, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+      if (response.status === 404 || response.status === 401 || response.redirected) {
+        window.location.reload();
         return;
       }
-      renderTranslation(data.content);
-      label.textContent = "已翻译";
-      translateButton.title = "查看译文";
-    } catch (err) {
-      showError(err.name === "AbortError" ? "翻译超时，请稍后重试" : "连接翻译服务失败，请稍后重试");
-    } finally {
-      clearTimeout(timeout);
-      if (label.textContent === "翻译中…") label.textContent = "翻译";
-      translateButton.disabled = false;
+      if (!response.ok) throw new Error("history");
+      const status = await response.json();
+      if (status.message) message.textContent = status.message;
+      if (status.pending) {
+        window.setTimeout(pollHistory, 1500);
+        return;
+      }
+      historyForm.querySelector("button").disabled = false;
+      if (!document.querySelector(".is-reading") && !document.activeElement?.matches("input, textarea, select") &&
+          !menu?.open && feedMenu?.hidden !== false) {
+        window.location.reload();
+      }
+    } catch {
+      window.setTimeout(pollHistory, 5000);
     }
-  });
+  };
+  window.setTimeout(pollHistory, 900);
 }
 
 if (Number(body.dataset.pending) > 0) {

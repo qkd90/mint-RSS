@@ -1,5 +1,12 @@
 # Mint RSS 项目指令
 
+## 阅读器术语
+
+- **标签栏** 指阅读器左侧用于切换全部文章、未读、已读、收藏和订阅源的导航栏。
+- **文章栏** 指标签栏右侧显示文章列表、批次和分页的栏。打开文章后，完整内容显示在右侧正文区。
+
+## 打包和部署
+
 - 打包命名固定为 `mint-rss` 加版本号（形如 `v1.4`）：归档 `dist/mint-rss-v1.4.tar`、镜像 `mint-rss:v1.4`。版本号在 `cmd/package-image/main.go` 的 `version` 常量，`compose.yaml` 的 `image` 与 `container_name` 必须同步为同一版本（`cmd/package-image` 的测试会校验）。不要因每次修改而连续递增版本。
 - 极空间部署成功后，`scripts/deploy-nas.ps1` 会把 `cmd/package-image/main.go` 的 `version` 和 `compose.yaml` 的镜像/容器名推进到部署版本加 1；当前常量已高于部署版本时沿用当前常量。
 - 需要打包时，先比较该常量与 `dist` 中最新的 `mint-rss-vX.Y.tar`：当前版本已大于最新归档版本则保持不变，否则仅调整为最新归档版本加 1（例如最新归档为 v1.4，则使用 v1.5）。

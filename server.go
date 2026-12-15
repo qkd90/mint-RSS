@@ -36,9 +36,16 @@ type webApp struct {
 	version string
 	builtAt string
 
-	translator     *translator
-	translateMu    sync.Mutex
-	translateLocks map[int64]*sync.Mutex
+	translator      *translator
+	translateMu     sync.Mutex
+	translationJobs map[int64]translationJob
+}
+
+type translationJob struct {
+	State    string `json:"state"`
+	Error    string `json:"error,omitempty"`
+	LoginURL string `json:"login_url,omitempty"`
+	finished time.Time
 }
 
 type feedGroup struct {
@@ -67,11 +74,13 @@ type page struct {
 	ZhihuLoginURL    string
 	Selected         int64
 	Feed             feed
+	History          historyStatus
 	Confirm          bool
 	FailedFeeds      []feed
 	FailedCount      int
 	TimeoutOnly      bool
 	HasNext          bool
+	PageHasUnread    bool
 	NextBatchURL     string
 	Notice           string
 	Error            string
@@ -82,12 +91,15 @@ type page struct {
 	PinnedCollection bool
 	OpenSidebar      bool
 	CanTranslate     bool
-	Translation      string
+	TranslatedTitle  string
+	Translating      []int64
+	ModelManagement  modelManagement
 }
 
 func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*webApp, error) {
 	funcs := template.FuncMap{
-		"reader": readerURL,
+		"reader":           readerURL,
+		"historyBatchSize": func() int { return historyBatchSize },
 		"teaser": func(summary string) string {
 			short := trimRunes(summary, 80)
 			if len(short) < len(summary) {
@@ -121,15 +133,6 @@ func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*web
 			filter.Page++
 			return readerURL(filter, 0)
 		},
-		"paragraphs": func(text string) []string {
-			var paragraphs []string
-			for _, part := range strings.Split(text, "\n\n") {
-				if part = strings.TrimSpace(part); part != "" {
-					paragraphs = append(paragraphs, part)
-				}
-			}
-			return paragraphs
-		},
 	}
 	views, err := template.New("mint").Funcs(funcs).ParseFS(webFiles, "web/*.html")
 	if err != nil {
@@ -142,7 +145,7 @@ func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*web
 	return &webApp{
 		store: s, worker: r, views: views, assets: assets, limit: limit,
 		version: buildVersion, builtAt: buildTime,
-		translator: newTranslator(), translateLocks: make(map[int64]*sync.Mutex),
+		translator: newTranslator(), translationJobs: make(map[int64]translationJob),
 	}, nil
 }
 
@@ -156,8 +159,12 @@ func (a *webApp) routes(user, passphrase string) http.Handler {
 	mux.HandleFunc("GET /status", a.status)
 	mux.HandleFunc("GET "+zhihuRSSPath, a.zhihuAnswersRSS)
 	mux.HandleFunc("POST /refresh", a.refresh)
+	mux.HandleFunc("POST /articles/read-page", a.readPage)
 	mux.HandleFunc("POST /articles/{id}/state", a.articleState)
 	mux.HandleFunc("POST /articles/{id}/translate", a.translateArticle)
+	mux.HandleFunc("GET /articles/{id}/translation", a.translationStatus)
+	mux.HandleFunc("GET /models", a.models)
+	mux.HandleFunc("POST /models", a.models)
 	mux.HandleFunc("GET /subscriptions", a.subscriptions)
 	mux.HandleFunc("GET /subscriptions/new", a.subscriptions)
 	mux.HandleFunc("POST /subscriptions/new", a.addFeed)
@@ -169,6 +176,8 @@ func (a *webApp) routes(user, passphrase string) http.Handler {
 	mux.HandleFunc("POST /subscriptions/{id}/delete", a.deleteFeed)
 	mux.HandleFunc("POST /subscriptions/{id}/move", a.moveFeed)
 	mux.HandleFunc("POST /subscriptions/{id}/pin", a.pinFeed)
+	mux.HandleFunc("POST /subscriptions/{id}/history", a.feedHistory)
+	mux.HandleFunc("GET /subscriptions/{id}/history", a.feedHistory)
 	mux.HandleFunc("POST /subscriptions/pinned-collection", a.createPinnedCollection)
 	mux.HandleFunc("POST /subscriptions/delete-timeouts", a.deleteTimeoutFeeds)
 	mux.HandleFunc("POST /subscriptions/delete-failed", a.deleteFailedFeeds)
@@ -229,14 +238,20 @@ EXISTS (SELECT 1 FROM app_settings WHERE key='pinned_collection')`).Scan(&data.S
 }
 
 func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
+	params := r.URL.Query()
+	filter := readFilter(params)
+	id := positiveID(params.Get("article"))
+	if id > 0 && r.Method == http.MethodGet && !strings.Contains(r.Header.Get("Sec-Purpose"), "prefetch") {
+		if err := a.store.recordArticleView(r.Context(), id, filter); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			slog.Warn("标记文章已读失败", "article_id", id, "error", err)
+		}
+	}
 	data, err := a.library(r)
 	if err != nil {
 		webError(w, r, err)
 		return
 	}
-	params := r.URL.Query()
-	filter := readFilter(params)
-	if filter.View == "recent" {
+	if filter.View == "read" || filter.View == "archive" {
 		filter.Seed = 0
 	} else if filter.Seed == 0 {
 		filter.Seed = rand.Int64() | 1
@@ -247,8 +262,8 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 		data.Title = "未读"
 	case "starred":
 		data.Title = "收藏"
-	case "recent":
-		data.Title = "最近浏览"
+	case "read":
+		data.Title = "已读"
 	case "pinned":
 		if !data.PinnedCollection {
 			http.NotFound(w, r)
@@ -267,6 +282,13 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if data.Feed.PinPosition > 0 {
+			data.History, err = a.store.historyStatus(r.Context(), filter.FeedID)
+			if err != nil {
+				webError(w, r, err)
+				return
+			}
+		}
 	}
 	articles, total, pageIndex, err := a.store.articles(r.Context(), filter)
 	if err != nil {
@@ -275,6 +297,7 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 	}
 	filter.Page = pageIndex
 	data.Filter, data.Articles, data.Total = filter, articles, total
+	data.PageHasUnread = slices.ContainsFunc(articles, func(article entry) bool { return !article.Read })
 	data.HasNext = filter.Page < (total+pageSize-1)/pageSize
 	if filter.Query != "" {
 		data.Title = "搜索结果"
@@ -285,7 +308,6 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 		data.NextBatchURL = readerURL(next, 0)
 	}
 
-	id := positiveID(params.Get("article"))
 	data.ShowArticle = id > 0
 	if id == 0 && len(articles) > 0 {
 		id = articles[0].ID
@@ -304,22 +326,10 @@ func (a *webApp) reader(w http.ResponseWriter, r *http.Request) {
 			data.Selected, data.Article = id, detail
 			data.ArticleHTML = template.HTML(detail.Content) // 正文在写入 SQLite 前经过 HTML 白名单处理。
 			data.ZhihuLoginURL = zhihuLoginURL(detail.URL)
-			content := detail.Content
-			if strings.TrimSpace(plainTextHTML(content)) == "" {
-				content = detail.Summary
-			}
-			data.CanTranslate = a.translator.available() && foreignArticle(detail.Title, content)
-			if data.CanTranslate {
-				if translation, err := a.store.translation(r.Context(), id); err == nil {
-					data.Translation = translation
-				} else if !errors.Is(err, sql.ErrNoRows) {
-					slog.Warn("读取文章译文失败", "article_id", id, "error", err)
-				}
-			}
-			if data.ShowArticle && r.Method == http.MethodGet {
-				if err := a.store.recordArticleView(r.Context(), id); err != nil {
-					slog.Warn("保存文章浏览记录失败", "article_id", id, "error", err)
-				}
+			if detail.Translated {
+				data.Article.Title, data.TranslatedTitle, _ = strings.Cut(detail.Title, "\n")
+			} else {
+				data.CanTranslate = a.translator.available() && foreignArticle(detail.Title, translationText(detail))
 			}
 		} else {
 			data.ShowArticle = false
@@ -670,6 +680,37 @@ func (a *webApp) refresh(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, path+separator+"notice=refresh", http.StatusSeeOther)
 }
 
+func (a *webApp) feedHistory(w http.ResponseWriter, r *http.Request) {
+	id := positiveID(r.PathValue("id"))
+	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "无法读取历史同步请求", http.StatusBadRequest)
+			return
+		}
+		if err := a.store.enqueueHistory(r.Context(), id); err != nil {
+			webError(w, r, err)
+			return
+		}
+	}
+	status, err := a.store.historyStatus(r.Context(), id)
+	if err != nil {
+		webError(w, r, err)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusOK, status)
+		return
+	}
+	select {
+	case a.worker.historyWake <- struct{}{}:
+	default:
+	}
+	filter := readFilter(r.PostForm)
+	filter.FeedID = id
+	http.Redirect(w, r, readerURL(filter, positiveID(r.PostForm.Get("article"))), http.StatusSeeOther)
+}
+
 func (a *webApp) articleState(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
@@ -686,16 +727,42 @@ func (a *webApp) articleState(w http.ResponseWriter, r *http.Request) {
 		webError(w, r, err)
 		return
 	}
+	if field == "read" && value == "0" {
+		id = 0
+	}
 	http.Redirect(w, r, readerURL(readFilter(r.PostForm), id), http.StatusSeeOther)
+}
+
+func (a *webApp) readPage(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "无法读取本页文章", http.StatusBadRequest)
+		return
+	}
+	values := r.PostForm["id"]
+	if len(values) == 0 || len(values) > pageSize {
+		http.Error(w, "本页文章数量无效", http.StatusBadRequest)
+		return
+	}
+	ids := make([]any, 0, len(values))
+	for _, value := range values {
+		id := positiveID(value)
+		if id == 0 {
+			http.Error(w, "文章编号无效", http.StatusBadRequest)
+			return
+		}
+		ids = append(ids, id)
+	}
+	if err := a.store.markPageRead(r.Context(), ids); err != nil {
+		webError(w, r, err)
+		return
+	}
+	http.Redirect(w, r, readerURL(readFilter(r.PostForm), positiveID(r.PostForm.Get("article"))), http.StatusSeeOther)
 }
 
 func (a *webApp) translateArticle(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, message string) {
 		writeJSON(w, status, map[string]string{"error": message})
-	}
-	if !a.translator.available() {
-		fail(http.StatusServiceUnavailable, "未找到 QoderCN CLI，请安装并登录 qodercn 后重启 Mint RSS")
-		return
 	}
 	id := positiveID(r.PathValue("id"))
 	if id == 0 {
@@ -712,74 +779,114 @@ func (a *webApp) translateArticle(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "暂时无法读取文章")
 		return
 	}
-	if translation, err := a.store.translation(r.Context(), id); err == nil {
-		writeJSON(w, http.StatusOK, map[string]string{"content": translation})
+	if detail.Translated {
+		cached, err := a.store.translation(r.Context(), id)
+		if err != nil {
+			slog.Warn("读取文章译文失败", "article_id", id, "error", err)
+			fail(http.StatusInternalServerError, "暂时无法读取译文")
+			return
+		}
+		writeJSON(w, http.StatusOK, cached)
 		return
 	}
-	content := detail.Content
-	if strings.TrimSpace(plainTextHTML(content)) == "" {
-		content = detail.Summary
+	if !a.translator.available() {
+		fail(http.StatusServiceUnavailable, "未找到 QoderCN CLI，请安装并登录 qodercn 后重启 Mint RSS")
+		return
 	}
-	if !foreignArticle(detail.Title, content) {
+	text := translationText(detail)
+	if !foreignArticle(detail.Title, text) {
 		fail(http.StatusUnprocessableEntity, "这篇文章看起来已经是中文，无需翻译")
 		return
 	}
-	text := plainTextHTML(content)
-	if text == "" {
-		text = detail.Title
-	}
-
-	unlock := a.lockTranslation(id)
-	defer unlock()
-	// 拿到锁后重新检查，可能其他请求刚刚完成了翻译。
-	if translation, err := a.store.translation(r.Context(), id); err == nil {
-		writeJSON(w, http.StatusOK, map[string]string{"content": translation})
+	settings, err := a.store.translationSettings(r.Context())
+	if err != nil {
+		slog.Warn("读取翻译模型设置失败", "article_id", id, "error", err)
+		fail(http.StatusInternalServerError, "暂时无法读取翻译模型设置")
 		return
 	}
-	// 翻译可能超过服务器默认写超时，单独放宽这个响应的截止时间。
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(translateTimeout + 30*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Debug("无法延长翻译响应截止时间", "error", err)
+	source, ends := translationSource(text)
+	job := translationJob{State: "pending"}
+	a.translateMu.Lock()
+	for articleID, old := range a.translationJobs {
+		if !old.finished.IsZero() && time.Since(old.finished) > 15*time.Minute {
+			delete(a.translationJobs, articleID)
+		}
 	}
-	// 即使用户关闭页面也让翻译跑完，结果会写入数据库复用。
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), translateTimeout)
-	defer cancel()
-	translation, err := a.translator.translate(ctx, detail.Title, trimRunes(text, translateMaxRunes))
-	if errors.Is(err, errQoderLoginRequired) {
-		reply := map[string]string{"error": "Qoder CN 尚未登录，请在运行 Mint RSS 的环境中执行 qodercn login 后重试"}
-		if signedIn, _ := r.Context().Value(browserSession{}).(bool); signedIn {
-			if loginURL, loginErr := a.translator.loginURL(r.Context()); loginErr == nil {
-				reply["error"] = "请用现有 Qoder CN 账号授权，完成后再次点击翻译。"
-				reply["login_url"] = loginURL
+	if current := a.translationJobs[id]; current.State == "pending" || current.State == "done" {
+		a.translateMu.Unlock()
+		writeJSON(w, http.StatusAccepted, current)
+		return
+	}
+	a.translationJobs[id] = job
+	a.translateMu.Unlock()
+	signedIn, _ := r.Context().Value(browserSession{}).(bool)
+	go a.runTranslation(context.WithoutCancel(r.Context()), detail, source, ends, settings, signedIn)
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (a *webApp) runTranslation(parent context.Context, detail entry, source string, ends []int, settings translationSettings, signedIn bool) {
+	ctx, cancel := context.WithTimeout(parent, translateTimeout)
+	translation, err := a.translator.translate(ctx, detail.Title, source, settings)
+	cancel()
+	job := translationJob{State: "failed"}
+	switch {
+	case errors.Is(err, errQoderLoginRequired):
+		job.Error = "Qoder CN 尚未登录，请在运行 Mint RSS 的环境中执行 qodercn login 后重试"
+		if signedIn {
+			if loginURL, loginErr := a.translator.loginURL(parent); loginErr == nil {
+				job.Error = "请用现有 Qoder CN 账号授权，完成后再次点击翻译。"
+				job.LoginURL = loginURL
 			} else {
 				slog.Warn("获取 Qoder CN 授权链接失败", "error", loginErr)
 			}
 		}
-		writeJSON(w, http.StatusServiceUnavailable, reply)
-		return
+	case err != nil:
+		slog.Warn("翻译文章失败", "article_id", detail.ID, "error", err)
+		job.Error = err.Error()
+	default:
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		err := a.store.saveTranslation(ctx, detail, translation, source, ends)
+		cancel()
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			job.Error = "翻译期间文章已更新或删除，请刷新后重试"
+		case err != nil:
+			slog.Error("保存文章译文失败", "article_id", detail.ID, "error", err)
+			job.Error = "译文已生成但保存失败，请稍后重试"
+		default:
+			job.State = "done"
+		}
 	}
-	if err != nil {
-		slog.Warn("翻译文章失败", "article_id", id, "error", err)
-		fail(http.StatusBadGateway, err.Error())
-		return
-	}
-	if err := a.store.saveTranslation(context.WithoutCancel(r.Context()), id, translation); err != nil {
-		slog.Error("保存文章译文失败", "article_id", id, "error", err)
-		fail(http.StatusInternalServerError, "译文已生成但保存失败，请稍后重试")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"content": translation})
+	job.finished = time.Now()
+	a.translateMu.Lock()
+	a.translationJobs[detail.ID] = job
+	a.translateMu.Unlock()
 }
 
-func (a *webApp) lockTranslation(id int64) func() {
+func (a *webApp) translationStatus(w http.ResponseWriter, r *http.Request) {
+	id := positiveID(r.PathValue("id"))
 	a.translateMu.Lock()
-	lock, ok := a.translateLocks[id]
-	if !ok {
-		lock = &sync.Mutex{}
-		a.translateLocks[id] = lock
-	}
+	job := a.translationJobs[id]
 	a.translateMu.Unlock()
-	lock.Lock()
-	return lock.Unlock
+	if job.State == "" || !job.finished.IsZero() && time.Since(job.finished) > 15*time.Minute {
+		var translated bool
+		if err := a.store.db.QueryRowContext(r.Context(), `SELECT original_json IS NOT NULL FROM articles WHERE id=?`, id).Scan(&translated); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeJSON(w, http.StatusNotFound, translationJob{State: "failed", Error: "文章不存在"})
+			} else {
+				writeJSON(w, http.StatusInternalServerError, translationJob{Error: "暂时无法读取翻译状态"})
+			}
+			return
+		}
+		job = translationJob{State: "idle"}
+		if translated {
+			job.State = "done"
+		}
+	}
+	if signedIn, _ := r.Context().Value(browserSession{}).(bool); !signedIn {
+		job.LoginURL = ""
+	}
+	writeJSON(w, http.StatusOK, job)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -813,6 +920,13 @@ func (a *webApp) render(w http.ResponseWriter, r *http.Request, data page, statu
 	data.BuildTime = a.builtAt
 	message := r.URL.Query().Get("notice")
 	data.OpenSidebar = message == "pinned" || message == "unpinned"
+	a.translateMu.Lock()
+	for id, job := range a.translationJobs {
+		if job.State == "pending" {
+			data.Translating = append(data.Translating, id)
+		}
+	}
+	a.translateMu.Unlock()
 	a.renderTemplate(w, r, "page", data, status)
 }
 
@@ -841,8 +955,14 @@ func webError(w http.ResponseWriter, r *http.Request, err error) {
 func readFilter(params url.Values) articleFilter {
 	filter := articleFilter{FeedID: positiveID(params.Get("feed")), Query: trimRunes(params.Get("q"), 120), Page: 1, Seed: positiveID(params.Get("sample"))}
 	switch params.Get("view") {
-	case "unread", "starred", "recent", "pinned":
+	case "unread", "starred", "read", "pinned":
 		filter.View = params.Get("view")
+	case "archive":
+		if filter.FeedID > 0 {
+			filter.View = "archive"
+		}
+	case "recent":
+		filter.View = "read"
 	}
 	if n, err := strconv.Atoi(params.Get("page")); err == nil && n > 0 {
 		filter.Page = n
@@ -910,6 +1030,8 @@ func notice(params url.Values) string {
 		return "已生成置顶合集。"
 	case "pin-required":
 		return "请先置顶至少一个订阅源。"
+	case "model-saved":
+		return "已保存翻译模型设置。"
 	case "timeouts":
 		return fmt.Sprintf("已删除 %d 个超时订阅源。", positiveID(params.Get("deleted")))
 	case "failed":

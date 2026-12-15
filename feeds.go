@@ -41,6 +41,8 @@ type refresher struct {
 	store             *store
 	client            *http.Client
 	wake              chan struct{}
+	historyWake       chan struct{}
+	fullArticleWake   chan struct{}
 	zhihuAccessSecret string
 	zhihuQuotaMu      sync.Mutex
 }
@@ -53,6 +55,15 @@ func (r *refresher) notify() {
 }
 
 func (r *refresher) run(ctx context.Context) {
+	var background sync.WaitGroup
+	if r.historyWake != nil {
+		background.Go(func() { r.runHistory(ctx) })
+	}
+	if r.fullArticleWake != nil {
+		background.Go(func() { r.runFullArticles(ctx) })
+	}
+	defer background.Wait()
+	needsFullArticles := false
 	for ctx.Err() == nil {
 		targets, err := r.store.due(ctx, 4)
 		if err != nil {
@@ -93,7 +104,15 @@ func (r *refresher) run(ctx context.Context) {
 		}
 		batch.Wait()
 		if len(targets) != 0 {
+			needsFullArticles = true
 			continue
+		}
+		if needsFullArticles {
+			select {
+			case r.fullArticleWake <- struct{}{}:
+			default:
+			}
+			needsFullArticles = false
 		}
 		select {
 		case <-ctx.Done():
@@ -265,7 +284,7 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 		return fetchResult{Unchanged: true}
 	}
 	if response.StatusCode != http.StatusOK {
-		return fetchResult{Error: fmt.Sprintf("源站返回 HTTP %d", response.StatusCode)}
+		return fetchResult{Error: fmt.Sprintf("源站返回 HTTP %d", response.StatusCode), HTTPStatus: response.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxFeedBytes+1))
 	if err != nil {
@@ -288,10 +307,16 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 	if err != nil {
 		return fetchResult{Error: parseError}
 	}
+	var nextURL string
+	if target.History {
+		// 只在手动补历史时解析分页，单页可能还包含超过日常抓取上限的旧条目。
+		nextURL = historyNextURL(body, parsed, response.Request.URL)
+		target.Limit = len(parsed.Items)
+	}
 	return fetchResult{
 		Title: compactText(parsed.Title, 160), ValidatorURL: response.Request.URL.String(),
 		ETag: response.Header.Get("ETag"), LastModified: response.Header.Get("Last-Modified"),
-		Entries: collectEntries(parsed, response.Request.URL, target.Limit),
+		Entries: collectEntries(parsed, response.Request.URL, target.Limit), NextURL: nextURL,
 	}
 }
 
@@ -372,6 +397,11 @@ func collectEntries(parsed *gofeed.Feed, sourceURL *url.URL, limit int) []entry 
 			raw = strings.ToValidUTF8(raw[:512<<10], "")
 		}
 		content := articleHTML(raw, base)
+		// happy xiao 的会员试读在正文末尾带有指向可乐周报的提示。
+		if strings.TrimPrefix(sourceURL.Hostname(), "www.") == "happyxiao.com" &&
+			strings.Contains(content, "加入会员") && strings.Contains(compactText(content, len(content)), "加入会员继续阅读") {
+			continue
+		}
 		summary := compactText(articlePolicy.Sanitize(item.Description), 240)
 		if summary == "" {
 			summary = compactText(content, 240)

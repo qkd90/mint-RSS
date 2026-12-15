@@ -1,0 +1,53 @@
+{{define "models-page"}}
+<main class="manage" id="main">
+  <div class="manage-inner">
+    <header class="manage-head">
+      <div><h1>模型管理</h1><p>设置应用于接下来启动的文章翻译。</p></div>
+      <a class="button button-outline" href="/models?refresh=1"><span class="icon i-refresh" aria-hidden="true"></span>刷新模型列表</a>
+    </header>
+    {{if .Error}}<p class="form-error" role="alert"><span class="icon i-alert" aria-hidden="true"></span>{{.Error}}</p>{{end}}
+    {{with .ModelManagement}}
+    <section class="manage-panel model-panel" aria-label="翻译模型设置">
+      {{if .Unavailable}}<p class="form-error" role="status"><span class="icon i-alert" aria-hidden="true"></span>{{.Unavailable}}</p>{{end}}
+      {{if .MissingModel}}<p>已保存的模型暂未出现在当前列表中。可以刷新列表或选择其他模型。</p>{{end}}
+      {{if .Authorization}}
+      <p><a class="button button-outline" href="{{.Authorization}}" target="_blank" rel="noopener noreferrer">打开 Qoder CN 授权页<span class="icon i-external" aria-hidden="true"></span></a> 授权后刷新模型列表。</p>
+      {{else if and .Unavailable .CanAuthorize}}
+      <form class="model-authorization" method="post" action="/models">
+        {{template "csrf-field" $.CSRF}}
+        <button class="button button-outline" type="submit" name="action" value="authorize">登录 Qoder CN</button>
+      </form>
+      {{end}}
+      <form class="settings-form" action="/models" method="post">
+        {{template "csrf-field" $.CSRF}}
+        <label class="field">
+          <span>翻译模型</span>
+          <select name="model" aria-describedby="model-help">
+            <option value=""{{if not .Settings.Model}} selected{{end}}>沿用默认设置{{if .DefaultModel}}（{{.DefaultModel}}）{{end}}</option>
+            {{if .MissingModel}}<option value="{{.Settings.Model}}" selected disabled>{{.Settings.Model}}（当前列表中不可用）</option>{{end}}
+            {{range .Options}}<option value="{{.Value}}"{{if eq .Value $.ModelManagement.Settings.Model}} selected{{end}}>{{.Label}}{{if .ProviderModel}}（自定义 · {{.ProviderModel}}）{{end}}</option>{{end}}
+          </select>
+          <small id="model-help">模型列表来自此实例的 Qoder CN CLI。额度请查看 <a href="https://docs.qoder.cn/cli/usage" target="_blank" rel="noopener noreferrer">Qoder CN 用量</a>。</small>
+        </label>
+        <div class="model-parameters">
+          <label class="field">
+            <span>思考强度</span>
+            <select name="effort" aria-describedby="effort-help">
+              <option value=""{{if not .Settings.Effort}} selected{{end}}>模型默认</option>
+              {{range .Efforts}}<option value="{{.Value}}"{{if eq .Value $.ModelManagement.Settings.Effort}} selected{{end}}>{{.Label}}</option>{{end}}
+            </select>
+            <small id="effort-help">支持的档位随模型变化。</small>
+          </label>
+          <label class="field">
+            <span>上下文窗口（Token）</span>
+            <input type="number" name="context_window" min="1" max="{{.MaxContext}}" step="1" inputmode="numeric" placeholder="模型默认" value="{{if .Settings.ContextWindow}}{{.Settings.ContextWindow}}{{end}}" aria-describedby="context-help">
+            <small id="context-help">留空时使用模型的默认窗口。</small>
+          </label>
+        </div>
+        <div class="form-actions"><button class="button button-primary" type="submit"><span class="icon i-check" aria-hidden="true"></span>保存设置</button></div>
+      </form>
+    </section>
+    {{end}}
+  </div>
+</main>
+{{end}}
