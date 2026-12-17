@@ -508,6 +508,17 @@ body.is-resizing { user-select: none; cursor: col-resize; }
 .feed-table { border-collapse: collapse; width: 100%; border-top: var(--rule-heavy) solid var(--color-rail); font-size: var(--text-sm); }
 .feed-table th, .feed-table td { padding: var(--space-sm); border-bottom: 1px solid var(--color-rule); text-align: start; }
 .feed-table th { background: var(--color-paper-2); font-weight: 700; white-space: nowrap; }
+.feed-table .read-sort { padding-block: 0; }
+.read-sort button { display: inline-flex; align-items: center; min-height: 40px; padding: 0; background: none; border: 0; cursor: pointer; }
+.read-sort button:hover, .table-count a { color: var(--color-accent); }
+.read-sort button span { display: grid; color: var(--color-rule-2); }
+.read-sort i { display: grid; justify-content: center; width: 24px; height: 20px; }
+.read-sort i::before { content: ""; border-inline: 5px solid transparent; }
+.read-sort [data-order="ascending"]::before { align-self: end; margin-bottom: 1px; border-bottom: 5px solid currentColor; }
+.read-sort [data-order="descending"]::before { align-self: start; margin-top: 1px; border-top: 5px solid currentColor; }
+.read-sort i:hover, .read-sort[aria-sort="ascending"] [data-order="ascending"],
+.read-sort[aria-sort="descending"] [data-order="descending"] { color: var(--color-accent); }
+.table-count a { text-underline-offset: 3px; text-decoration-color: var(--color-rule-2); }
 .feed-table tbody tr:hover { background: var(--color-paper-2); }
 .feed-table td:first-child { min-width: 135px; max-width: 260px; }
 .feed-table .table-source a { display: flex; align-items: center; gap: var(--space-xs); min-height: 44px; color: var(--color-ink); font-weight: 700; text-decoration: none; }
@@ -575,13 +586,16 @@ body.is-resizing { user-select: none; cursor: col-resize; }
   .manage-head { flex-wrap: wrap; align-items: start; }
   .manage-actions { justify-content: flex-start; }
   .feed-table, .feed-table tbody { display: block; }
-  .feed-table thead { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; }
-  .feed-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--color-rule); padding: var(--space-xs) 0; }
+  .feed-table thead, .feed-table thead tr, .feed-table .read-sort { display: block; }
+  .feed-table th:not(.read-sort) { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; padding: 0; }
+  .read-sort button::after { content: "篇数排序"; }
+  .read-sort button span { order: 1; }
+  .feed-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--color-rule); padding: var(--space-xs) 0; }
   .feed-table td { border: 0; padding: var(--space-2xs) var(--space-xs); white-space: normal; align-self: center; }
   .feed-table td:first-child { grid-column: 1; grid-row: 1; min-width: 0; }
   .feed-table .table-action { grid-column: 2; grid-row: 1; justify-self: end; }
   .feed-table .table-group { grid-column: span 2; color: var(--color-muted); }
-  .table-status { grid-column: span 2; }
+  .feed-table .table-limit, .table-status { grid-column: span 2; }
   [data-cell-label]::before { content: attr(data-cell-label) " "; color: var(--color-muted); }
 }
 

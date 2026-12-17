@@ -4,14 +4,22 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -101,6 +109,139 @@ func TestVersionedImage(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+func TestDownloadProxyFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"代理提前断开", 0},
+		{"代理明确拒绝", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var connections atomic.Int32
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				connections.Add(1)
+				if tc.status == 0 {
+					panic(http.ErrAbortHandler) // 在 CONNECT 返回响应前断开。
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer proxy.Close()
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status != 0 {
+					t.Error("代理明确拒绝时不应直连")
+				}
+				if r.Header.Get("Range") != "bytes=3-" {
+					t.Error("直连重试应保留续传位置")
+				}
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = io.WriteString(w, "def")
+			}))
+			defer server.Close()
+
+			proxyURL, err := url.Parse(proxy.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := newDownloadClient()
+			transport := client.Transport.(*downloadTransport)
+			transport.Proxy = http.ProxyURL(proxyURL)
+			transport.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			data := []byte("abc")
+			received, err := fetchInto(t.Context(), client, downloadSource{name: "test", url: server.URL}, nil, &data, 1<<20)
+			if connections.Load() != 1 {
+				t.Fatalf("应先尝试一次代理，实际 %d 次", connections.Load())
+			}
+			if tc.status == 0 && (err != nil || !received || string(data) != "abcdef") {
+				t.Fatalf("代理中断后应直连续传，实际 %q，%v", data, err)
+			}
+			if tc.status != 0 && (err == nil || received || string(data) != "abc") {
+				t.Fatalf("代理拒绝时应保留错误和原有进度，实际 %q，%v", data, err)
+			}
+		})
+	}
+}
+
+func TestDownloadAssetResumes(t *testing.T) {
+	content := []byte("0123456789abcdefghijklmnopqrstuvwxyz")
+	hash := fmt.Sprintf("%x", sha256.Sum256(content))
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		start := 0
+		if value := r.Header.Get("Range"); strings.HasPrefix(value, "bytes=") {
+			start, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(value, "bytes="), "-"))
+		}
+		if start > len(content) {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(content)-start))
+		if start > 0 {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(content)-1, len(content)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		if requests == 1 {
+			// 第一次只发送一部分数据后断开连接，模拟传输中断。
+			w.Write(content[start : start+10])
+			w.(http.Flusher).Flush()
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		w.Write(content[start:])
+	}))
+	defer server.Close()
+
+	client := newDownloadClient()
+	data, err := downloadAsset(context.Background(), client,
+		[]downloadSource{{name: "test", url: server.URL}}, hash, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, content) {
+		t.Fatalf("续传后应恢复完整内容，实际 %q", data)
+	}
+	if requests < 2 {
+		t.Fatalf("传输中断后应断点续传重试，实际请求 %d 次", requests)
+	}
+}
+
+func TestDownloadAssetRegistryAuth(t *testing.T) {
+	content := []byte("base image bytes")
+	hash := fmt.Sprintf("%x", sha256.Sum256(content))
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			if r.URL.Query().Get("service") != "test-registry" || r.URL.Query().Get("scope") != "repository:library/debian:pull" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			io.WriteString(w, `{"access_token":"granted"}`)
+		case "/blob":
+			if r.Header.Get("Authorization") != "Bearer granted" {
+				w.Header().Set("Www-Authenticate",
+					fmt.Sprintf(`Bearer realm=%q,service="test-registry",scope="repository:library/debian:pull"`, server.URL+"/token"))
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Write(content)
+		}
+	}))
+	defer server.Close()
+
+	client := newDownloadClient()
+	data, err := downloadAsset(context.Background(), client,
+		[]downloadSource{{name: "test", url: server.URL + "/blob"}}, hash, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, content) {
+		t.Fatalf("授权后应返回完整内容，实际 %q", data)
 	}
 }
 

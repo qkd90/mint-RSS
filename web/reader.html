@@ -7,6 +7,7 @@
           <h1 id="timeline-title">{{.Title}}</h1>
           {{if .Filter.Query}}<p class="stream-count">{{.Total}} 篇匹配「{{.Filter.Query}}」的文章</p>
           {{else if eq .Filter.View "archive"}}<p class="stream-count">共 {{.Total}} 篇 · 按时间倒序</p>
+          {{else if and .Feed.ID (eq .Filter.View "read")}}<p class="stream-count">已读 {{.Total}} 篇</p>
           {{else if and .Feed.PinPosition (not .Filter.View)}}<p class="stream-count">随机 {{.Total}} 篇 · 共 {{.Feed.Total}} 篇</p>
           {{else}}<p class="stream-count">{{.Total}} 篇文章</p>{{end}}
         </div>

@@ -36,6 +36,7 @@ type feed struct {
 	LastError   string
 	Pending     bool
 	Unread      int
+	Read        int
 	Total       int
 	PinPosition int
 }
@@ -53,7 +54,10 @@ type fetchTarget struct {
 	ID           int64
 	URL          string
 	Limit        int
+	Unread       int
 	History      bool
+	RefillStart  string
+	RefillURL    string
 	Revision     int64
 	ValidatorURL string
 	ETag         string
@@ -63,6 +67,7 @@ type fetchTarget struct {
 type fetchResult struct {
 	Title        string
 	NextURL      string
+	RefillURL    string
 	HTTPStatus   int
 	ValidatorURL string
 	ETag         string
@@ -106,6 +111,7 @@ type articleFilter struct {
 const (
 	pageSize        = 40
 	articlesPerFeed = 5
+	unreadTarget    = 10
 )
 
 func init() {
@@ -263,11 +269,17 @@ CREATE TABLE IF NOT EXISTS feed_history (
 	added INTEGER NOT NULL DEFAULT 0,
 	message TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS feed_refill (
+	feed_id INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE,
+	start_url TEXT NOT NULL,
+	page_url TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS article_views (
 	article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
 	viewed_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS article_views_latest ON article_views(viewed_at DESC, article_id DESC);
+CREATE INDEX IF NOT EXISTS articles_read ON articles(feed_id) WHERE is_read=1;
 CREATE TABLE IF NOT EXISTS translations (
 	article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
 	content TEXT NOT NULL,
@@ -420,8 +432,14 @@ func (s *store) deleteSession(ctx context.Context, key []byte) error {
 
 const hupuFeedURLsSQL = "'" + hupuHomeURL + "', '" + legacyHupuHotURL + "'"
 
+// 未读数只统计阅读器能显示的文章，旧虎扑空链接和已离榜的知乎条目不占补充名额。
+const feedUnreadSQL = `(SELECT count(*) FROM articles a WHERE a.feed_id=f.id AND a.is_read=0
+	AND (a.url<>'' OR f.url NOT IN (` + hupuFeedURLsSQL + `))
+	AND (a.zhihu_hot_rank>0 OR NOT EXISTS (SELECT 1 FROM articles hot WHERE hot.feed_id=f.id AND hot.zhihu_hot_rank>0)))`
+
 const feedColumns = `f.id, f.url, f.name, f.title, f.group_name, f.fetch_limit, f.last_checked, f.last_success, f.last_error, (f.next_fetch=0),
-	(SELECT count(*) FROM articles WHERE feed_id=f.id AND is_read=0 AND (url<>'' OR f.url NOT IN (` + hupuFeedURLsSQL + `))),
+	` + feedUnreadSQL + `,
+	(SELECT count(*) FROM articles WHERE feed_id=f.id AND is_read=1),
 	(SELECT count(*) FROM articles WHERE feed_id=f.id),
 	coalesce((SELECT position FROM feed_pins WHERE feed_id=f.id), 0)`
 
@@ -432,7 +450,7 @@ func scanFeeds(rows *sql.Rows) ([]feed, error) {
 	for rows.Next() {
 		var f feed
 		if err := rows.Scan(&f.ID, &f.URL, &f.Name, &f.Title, &f.Group, &f.Limit, &f.LastChecked,
-			&f.LastSuccess, &f.LastError, &f.Pending, &f.Unread, &f.Total, &f.PinPosition); err != nil {
+			&f.LastSuccess, &f.LastError, &f.Pending, &f.Unread, &f.Read, &f.Total, &f.PinPosition); err != nil {
 			return nil, err
 		}
 		result = append(result, f)
@@ -699,8 +717,10 @@ WHERE feed_id=? AND queued_at=?`, next, queuedAt, added, message, job.FeedID, jo
 func (s *store) due(ctx context.Context, limit int) ([]fetchTarget, error) {
 	// 只有明确排队的订阅需要抓取。旧版本写入的计划时间表示未排队。
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, url, fetch_limit, revision, validator_url, etag, last_modified
-FROM feeds WHERE next_fetch=0 ORDER BY id LIMIT ?`, limit)
+SELECT f.id, f.url, f.fetch_limit, f.revision, f.validator_url, f.etag, f.last_modified, `+feedUnreadSQL+`,
+	coalesce(r.start_url,''), coalesce(r.page_url,'')
+FROM feeds f LEFT JOIN feed_refill r ON r.feed_id=f.id
+WHERE f.next_fetch=0 ORDER BY f.id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -708,12 +728,74 @@ FROM feeds WHERE next_fetch=0 ORDER BY id LIMIT ?`, limit)
 	var targets []fetchTarget
 	for rows.Next() {
 		var f fetchTarget
-		if err := rows.Scan(&f.ID, &f.URL, &f.Limit, &f.Revision, &f.ValidatorURL, &f.ETag, &f.LastModified); err != nil {
+		if err := rows.Scan(&f.ID, &f.URL, &f.Limit, &f.Revision, &f.ValidatorURL, &f.ETag, &f.LastModified,
+			&f.Unread, &f.RefillStart, &f.RefillURL); err != nil {
 			return nil, err
 		}
 		targets = append(targets, f)
 	}
 	return targets, rows.Err()
+}
+
+// 只按新条目消耗未读名额。分页时先预选，正式写入时在事务内按最新阅读状态复核。
+func (s *store) refreshEntries(ctx context.Context, tx *sql.Tx, target fetchTarget, entries []entry) ([]entry, int, error) {
+	query := s.db.QueryContext
+	if tx != nil {
+		query = tx.QueryContext
+		if err := tx.QueryRowContext(ctx, "SELECT "+feedUnreadSQL+" FROM feeds f WHERE f.id=?", target.ID).Scan(&target.Unread); err != nil {
+			return nil, 0, err
+		}
+	}
+	keys := make([]string, len(entries))
+	for i, a := range entries {
+		keys[i] = a.Key
+	}
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := query(ctx, `SELECT entry_key, is_read FROM articles
+WHERE feed_id=? AND entry_key IN (SELECT value FROM json_each(?))`, target.ID, string(data))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	known := make(map[string]bool)
+	hot := isZhihuHot(target.URL)
+	if hot {
+		// 换榜时只保留本次仍在榜的文章名额，离榜文章留在归档。
+		target.Unread = 0
+	}
+	for rows.Next() {
+		var key string
+		var read bool
+		if err := rows.Scan(&key, &read); err != nil {
+			return nil, 0, err
+		}
+		known[key] = true
+		if hot && !read {
+			target.Unread++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	missing := max(0, unreadTarget-target.Unread)
+	selected := make([]entry, 0, min(len(entries), target.Limit+unreadTarget))
+	for i, a := range entries {
+		if known[a.Key] {
+			if !hot && i >= target.Limit {
+				continue
+			}
+		} else {
+			if missing == 0 {
+				continue
+			}
+			missing--
+		}
+		selected = append(selected, a)
+	}
+	return selected, missing, nil
 }
 
 func (s *store) saveFetch(ctx context.Context, target fetchTarget, result fetchResult, now int64) error {
@@ -741,7 +823,22 @@ WHERE id=? AND revision=?`, now, now, result.Error, result.Error, now, result.Ti
 	if err != nil {
 		return err
 	}
+	// 和文章一起提交翻页进度。首页抓取失败或未检查分页时沿用上次进度。
+	if result.RefillURL != "" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO feed_refill(feed_id,start_url,page_url) VALUES (?,?,?)
+ON CONFLICT(feed_id) DO UPDATE SET start_url=excluded.start_url, page_url=excluded.page_url`,
+			target.ID, result.NextURL, result.RefillURL)
+	} else if target.RefillURL != "" && target.Unread < unreadTarget && result.Error == "" && !result.Unchanged {
+		_, err = tx.ExecContext(ctx, "DELETE FROM feed_refill WHERE feed_id=?", target.ID)
+	}
+	if err != nil {
+		return err
+	}
 	if len(result.Entries) > 0 {
+		result.Entries, _, err = s.refreshEntries(ctx, tx, target, result.Entries)
+		if err != nil {
+			return err
+		}
 		zhihuHot := isZhihuHot(target.URL)
 		if zhihuHot {
 			// 只有成功抓到热榜时才更新当前排行，旧文章仍保留在归档中。

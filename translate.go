@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -223,9 +224,13 @@ func (t *translator) translate(ctx context.Context, title, source string, settin
 		return articleTranslation{}, fmt.Errorf("编码待翻译正文: %w", err)
 	}
 	args := []string{"-p", translatePrompt, "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence"}
-	model := settings.Model
+	model := qoderModelKey(cmp.Or(settings.Model, t.model))
 	if model == "" {
-		model = t.model
+		// 只覆盖有重名的环境变量，其余默认设置仍由 CLI 处理。
+		name := os.Getenv("QODERCN_MODEL")
+		if key := qoderModelKey(name); key != name {
+			model = key
+		}
 	}
 	if model != "" {
 		args = append(args, "-m", model)
@@ -245,23 +250,11 @@ func (t *translator) translate(ctx context.Context, title, source string, settin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	var translation string
-	err := cmd.Run()
-	if err == nil {
-		translation, err = parseCLIOutput(stdout.Bytes())
-	} else {
-		if ctx.Err() != nil {
-			return articleTranslation{}, errors.New("翻译超时，请稍后重试")
-		}
-		message := cleanCLIOutput(stderr.String())
-		if message == "" {
-			message = cleanCLIOutput(stdout.String())
-		}
-		if message == "" {
-			message = err.Error()
-		}
-		err = fmt.Errorf("QoderCN CLI 调用失败：%s", message)
+	runErr := cmd.Run()
+	if runErr != nil && ctx.Err() != nil {
+		return articleTranslation{}, errors.New("翻译超时，请稍后重试")
 	}
+	translation, err := parseCLIOutput(stdout.Bytes(), stderr.Bytes(), runErr)
 	if err != nil {
 		message := strings.ToLower(err.Error())
 		if strings.Contains(message, "not logged in") || strings.Contains(message, "please run /login") {
@@ -304,12 +297,9 @@ func alignedTranslation(result string, count int) ([]string, error) {
 	return sentences, nil
 }
 
-// parseCLIOutput 解析 `--output-format json` 的结果，兼容最后一行才是 JSON 的情况。
-func parseCLIOutput(stdout []byte) (string, error) {
+// CLI 非零退出时也会在标准输出的最后一行返回 JSON，优先提取其中的错误。
+func parseCLIOutput(stdout, stderr []byte, runErr error) (string, error) {
 	trimmed := bytes.TrimSpace(stdout)
-	if len(trimmed) == 0 {
-		return "", errors.New("QoderCN CLI 没有返回内容")
-	}
 	lines := bytes.Split(trimmed, []byte("\n"))
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := bytes.TrimSpace(lines[i])
@@ -325,14 +315,30 @@ func parseCLIOutput(stdout []byte) (string, error) {
 		}
 		if result.IsError {
 			message := cleanCLIOutput(result.Result)
+			if strings.HasPrefix(message, "Ambiguous model ") {
+				return "", errors.New("Qoder CN 有多个同名模型，请在「模型管理」中刷新列表并重新选择翻译模型")
+			}
 			if message == "" {
 				message = "QoderCN CLI 返回了错误"
 			}
 			return "", errors.New(message)
 		}
-		if text := strings.TrimSpace(result.Result); text != "" {
+		if text := strings.TrimSpace(result.Result); runErr == nil && text != "" {
 			return text, nil
 		}
+	}
+	if runErr != nil {
+		message := cleanCLIOutput(string(stderr))
+		if message == "" {
+			message = cleanCLIOutput(string(trimmed))
+		}
+		if message == "" {
+			message = runErr.Error()
+		}
+		return "", fmt.Errorf("QoderCN CLI 调用失败：%s", message)
+	}
+	if len(trimmed) == 0 {
+		return "", errors.New("QoderCN CLI 没有返回内容")
 	}
 	return "", fmt.Errorf("无法解析 QoderCN CLI 输出：%s", trimRunes(cleanCLIOutput(string(trimmed)), 120))
 }

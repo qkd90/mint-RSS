@@ -100,6 +100,7 @@ func newWebApp(s *store, r *refresher, limit int, location *time.Location) (*web
 	funcs := template.FuncMap{
 		"reader":           readerURL,
 		"historyBatchSize": func() int { return historyBatchSize },
+		"unreadTarget":     func() int { return unreadTarget },
 		"teaser": func(summary string) string {
 			short := trimRunes(summary, 80)
 			if len(short) < len(summary) {
@@ -384,7 +385,6 @@ func (a *webApp) subscriptions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data.Mode, data.Title = "settings", "订阅设置"
-		data.Confirm = r.URL.Query().Get("confirm") == "1"
 	}
 	data.Notice = notice(r.URL.Query())
 	a.render(w, r, data, http.StatusOK)

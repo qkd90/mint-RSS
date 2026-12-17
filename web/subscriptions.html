@@ -5,7 +5,7 @@
       <div>
         {{if ne .Mode "manage"}}<a class="return-link" href="/subscriptions"><span class="icon i-left" aria-hidden="true"></span>订阅管理</a>{{end}}
         <h1>{{.Title}}</h1>
-        {{if eq .Mode "manage"}}<p>{{.FeedCount}} 个订阅源</p>{{end}}
+        {{if eq .Mode "manage"}}<p>{{.FeedCount}} 个订阅源 · 刷新时每个源尽量补至 {{unreadTarget}} 篇未读</p>{{end}}
         {{if eq .Mode "settings"}}<p>{{.Feed.Label}}</p>{{end}}
       </div>
       {{if eq .Mode "manage"}}
@@ -50,13 +50,24 @@
       {{end}}
       {{if .FeedCount}}
       <table class="feed-table">
-        <thead><tr><th scope="col">订阅源</th><th scope="col">分组</th><th scope="col">已收录</th><th scope="col">抓取上限</th><th scope="col">最近检查</th><th scope="col">操作</th></tr></thead>
+        <thead>
+          <tr>
+            <th scope="col">订阅源</th><th scope="col">分组</th><th scope="col">已收录</th>
+            <th scope="col" class="read-sort" aria-sort="none">
+              <button type="button" data-sort-read title="按已读篇数排序" aria-label="按已读篇数排序">
+                已读<span aria-hidden="true"><i data-order="ascending"></i><i data-order="descending"></i></span>
+              </button>
+            </th>
+            <th scope="col">抓取上限</th><th scope="col">最近检查</th><th scope="col">操作</th>
+          </tr>
+        </thead>
         <tbody>
           {{range .Feeds}}
-          <tr>
+          <tr data-read-count="{{.Read}}">
             <td class="table-source"><a href="/?feed={{.ID}}"><span class="feed-mark" aria-hidden="true">{{initial .Label}}</span><span>{{.Label}}</span></a></td>
             <td class="table-group">{{if .Group}}{{.Group}}{{else}}未分组{{end}}</td>
             <td class="table-count" data-cell-label="已收录">{{.Total}} 篇</td>
+            <td class="table-count" data-cell-label="已读">{{if .Read}}<a href="/?feed={{.ID}}&amp;view=read" aria-label="查看 {{.Label}} 的 {{.Read}} 篇已读文章">{{.Read}} 篇</a>{{else}}0 篇{{end}}</td>
             <td class="table-limit" data-cell-label="抓取上限">{{.Limit}} 篇</td>
             <td class="table-status" data-cell-label="最近检查">{{if .LastError}}<span title="{{.LastError}}" class="failed"><span class="icon i-alert" aria-hidden="true"></span>抓取失败</span>{{else if .LastChecked}}<time datetime="{{iso .LastChecked}}">{{dateTime .LastChecked}}</time>{{else}}等待抓取{{end}}</td>
             <td class="table-action"><a class="button button-quiet" href="/subscriptions/{{.ID}}" aria-label="设置 {{.Label}}"><span class="icon i-settings" aria-hidden="true"></span>设置</a></td>
@@ -117,7 +128,7 @@
             <label class="field">
               <span>每次抓取上限 <span class="field-note">必填</span></span>
               <input class="limit-input" type="number" name="limit" min="1" max="1000" step="1" value="{{.Feed.Limit}}" required aria-required="true" inputmode="numeric" aria-describedby="limit-help{{if .Error}} form-error{{end}}">
-              <small id="limit-help">填写 1 到 1000。每次最多处理最新的 N 篇，已收录的文章会保留。</small>
+              <small id="limit-help">填写 1 到 1000。刷新时检查最新 N 篇的内容变化。未读不足 {{unreadTarget}} 篇时，会继续查找可补充的文章。</small>
             </label>
             <div class="form-actions">
               <button class="button button-primary" type="submit"><span class="icon {{if .Feed.ID}}i-check{{else}}i-plus{{end}}" aria-hidden="true"></span>{{if .Feed.ID}}保存设置{{else}}添加订阅{{end}}</button>
@@ -134,19 +145,14 @@
             <div><dt>最近成功</dt><dd>{{if .Feed.LastSuccess}}<time datetime="{{iso .Feed.LastSuccess}}">{{dateTime .Feed.LastSuccess}}</time>{{else}}暂无{{end}}</dd></div>
             <div><dt>本地文章</dt><dd>{{.Feed.Total}} 篇</dd></div>
           </dl>
-          {{if .Confirm}}
-          <form method="post" class="delete-confirm" action="/subscriptions/{{.Feed.ID}}/delete">
-            {{template "csrf-field" .CSRF}}
-            <p>删除此订阅会一并移除它的文章和收藏。</p>
-            <input type="hidden" name="confirm" value="yes">
-            <div class="form-actions">
-              <button class="button button-outline danger" type="submit"><span class="icon i-trash" aria-hidden="true"></span>确认删除</button>
-              <a class="button button-quiet" href="/subscriptions/{{.Feed.ID}}">取消</a>
-            </div>
-          </form>
-          {{else}}
-          <a class="button button-quiet danger" href="/subscriptions/{{.Feed.ID}}?confirm=1"><span class="icon i-trash" aria-hidden="true"></span>删除订阅</a>
-          {{end}}
+          <details>
+            <summary class="button button-quiet danger" data-delete-feed data-feed-id="{{.Feed.ID}}" data-feed-name="{{.Feed.Label}}"><span class="icon i-trash" aria-hidden="true"></span>删除订阅</summary>
+            <form method="post" class="delete-confirm" action="/subscriptions/{{.Feed.ID}}/delete">
+              {{template "csrf-field" .CSRF}}
+              <p>删除此订阅会一并移除它的文章、收藏和浏览记录。</p>
+              <button class="button button-outline danger" type="submit" name="confirm" value="yes">确认删除</button>
+            </form>
+          </details>
         </section>
         {{end}}
       </div>

@@ -25,7 +25,7 @@ import (
 
 const (
 	imageName       = "mint-rss"
-	version         = "v2.1"
+	version         = "v2.4"
 	imageTag        = imageName + ":" + version
 	imageArch       = "amd64"
 	imageArchive    = imageName + "-" + version + ".tar"
@@ -187,14 +187,34 @@ func cleanOldImages(dist string) error {
 }
 
 func downloadCA(ctx context.Context) ([]byte, error) {
+	client := newDownloadClient()
+	var lastErr error
+	for attempt := 1; attempt <= downloadAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		certificates, err := fetchCertificates(attemptCtx, client)
+		cancel()
+		if err == nil {
+			return certificates, nil
+		}
+		lastErr = err
+		if attempt < downloadAttempts {
+			fmt.Printf("重试 Mozilla 公共 CA 证书（%d/%d）\n", attempt+1, downloadAttempts)
+		}
+	}
+	return nil, fmt.Errorf("下载公共 CA 证书: %w", lastErr)
+}
+
+func fetchCertificates(ctx context.Context, client *http.Client) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, caURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 25 * time.Second}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("下载公共 CA 证书: %w", err)
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {

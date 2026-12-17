@@ -80,19 +80,7 @@ func (r *refresher) run(ctx context.Context) {
 		var batch sync.WaitGroup
 		for _, target := range targets {
 			batch.Go(func() {
-				zhihuHot := isZhihuHot(target.URL)
-				if zhihuHot && r.zhihuAccessSecret != "" {
-					// 热榜列表未变化时，仍可给还没收到回答的条目补摘要。
-					target.ValidatorURL = ""
-				}
-				result := fetch(ctx, r.client, target)
-				if zhihuHot && len(result.Entries) != 0 {
-					r.enrichZhihuAnswers(ctx, target, result.Entries)
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				if err := r.store.saveFetch(ctx, target, result, time.Now().Unix()); err != nil && ctx.Err() == nil {
+				if err := r.refreshFeed(ctx, target); err != nil && ctx.Err() == nil {
 					slog.Error("保存抓取结果失败", "feed_id", target.ID, "error", err)
 					// 数据库持续出错时避免不断请求上游。
 					select {
@@ -119,6 +107,85 @@ func (r *refresher) run(ctx context.Context) {
 		case <-r.wake:
 		}
 	}
+}
+
+func (r *refresher) refreshFeed(ctx context.Context, target fetchTarget) error {
+	zhihuHot := isZhihuHot(target.URL)
+	request := target
+	if target.Unread < unreadTarget || zhihuHot && r.zhihuAccessSecret != "" {
+		// 即使源站内容没变，也可能有上次未收录的文章或需要补充的回答。
+		request.ValidatorURL = ""
+	}
+	if zhihuHot || target.URL == hupuHomeURL || target.URL == legacyHupuHotURL {
+		request.Limit = maxFetchLimit
+	} else if target.Unread < unreadTarget {
+		request.History = true
+	}
+	result := fetch(ctx, r.client, request)
+	if zhihuHot && len(result.Entries) > 0 {
+		selected, _, err := r.store.refreshEntries(ctx, nil, target, result.Entries)
+		if err != nil {
+			return err
+		}
+		result.Entries = selected
+		r.enrichZhihuAnswers(ctx, target, selected)
+	} else if result.NextURL != "" {
+		// 补足即停，分页不覆盖首页的缓存标识，也不改变手动同步历史的进度。
+		pageCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		visited := map[string]bool{target.URL: true, result.ValidatorURL: true}
+		seen := make(map[string]bool)
+		pageTarget := target
+		page := result
+		// 每次先检查首页。分页入口变化时从头查找，避免沿用失效的旧链接。
+		if page.NextURL == target.RefillStart && target.RefillURL != "" {
+			page.NextURL = target.RefillURL
+		}
+		pageURL := target.URL
+		result.Entries = nil
+		for n := 1; ; n++ {
+			candidates := page.Entries[:0]
+			for _, a := range page.Entries {
+				if !seen[a.Key] {
+					seen[a.Key] = true
+					candidates = append(candidates, a)
+				}
+			}
+			selected, missing, err := r.store.refreshEntries(ctx, nil, pageTarget, candidates)
+			if err != nil {
+				return err
+			}
+			result.Entries = append(result.Entries, selected...)
+			if missing == 0 {
+				// 本页可能还有未入库的文章，下次从这一页继续。
+				if n > 1 && pageURL != result.NextURL {
+					result.RefillURL = pageURL
+				}
+				break
+			}
+			if page.NextURL == "" || visited[page.NextURL] {
+				break
+			}
+			if n >= historyPageLimit {
+				result.RefillURL = page.NextURL
+				break
+			}
+			// 后续页只补新条目，已有文章的更新范围仍由首页抓取上限决定。
+			pageTarget.Unread, pageTarget.Limit = unreadTarget-missing, 0
+			pageURL = page.NextURL
+			visited[pageURL] = true
+			page = fetch(pageCtx, r.client, fetchTarget{URL: pageURL, History: true})
+			if page.Error != "" {
+				if page.HTTPStatus != http.StatusNotFound && page.HTTPStatus != http.StatusGone && ctx.Err() == nil {
+					result.RefillURL = pageURL
+					slog.Warn("补充未读文章时获取分页失败", "feed_id", target.ID, "error", page.Error)
+				}
+				break
+			}
+			visited[page.ValidatorURL] = true
+		}
+	}
+	return r.store.saveFetch(ctx, target, result, time.Now().Unix())
 }
 
 func feedClient(allowPrivate bool) *http.Client {
@@ -309,7 +376,7 @@ func fetch(ctx context.Context, client *http.Client, target fetchTarget) fetchRe
 	}
 	var nextURL string
 	if target.History {
-		// 只在手动补历史时解析分页，单页可能还包含超过日常抓取上限的旧条目。
+		// 补未读和手动同步历史都需要完整页面，避免已收录的条目占满抓取上限。
 		nextURL = historyNextURL(body, parsed, response.Request.URL)
 		target.Limit = len(parsed.Items)
 	}

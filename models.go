@@ -57,6 +57,19 @@ type modelManagement struct {
 	MaxContext    int
 }
 
+// --list-models 只返回内置模型的显示名，-m 匹配时却忽略大小写。
+// 保留旧设置中名称的大小写，分别对应两个模型的唯一标识。
+func qoderModelKey(name string) string {
+	switch name {
+	case "DeepSeek-Flash":
+		return "dfmodel"
+	case "deepseek-flash":
+		return "deepseek-v4.1-flash"
+	default:
+		return name
+	}
+}
+
 func (s *store) translationSettings(ctx context.Context) (translationSettings, error) {
 	var settings translationSettings
 	var data string
@@ -68,6 +81,7 @@ func (s *store) translationSettings(ctx context.Context) (translationSettings, e
 		return settings, err
 	}
 	err = json.Unmarshal([]byte(data), &settings)
+	settings.Model = qoderModelKey(settings.Model)
 	return settings, err
 }
 
@@ -173,8 +187,11 @@ func parseQoderModels(output string) []modelOption {
 			continue
 		}
 		id := name
-		if name == "Auto" && !custom {
+		if !custom && name == "Auto" {
 			id = "auto"
+		} else if key := qoderModelKey(name); !custom && key != name {
+			id = key
+			name += "（" + key + "）"
 		}
 		// 自定义模型 ID 区分大小写，显示其底层模型以区别同名的内置模型。
 		if !seen[id] {
@@ -195,7 +212,7 @@ func (a *webApp) models(w http.ResponseWriter, r *http.Request) {
 	signedIn, _ := ctx.Value(browserSession{}).(bool)
 	data := modelManagement{
 		Settings: settings, Efforts: qoderEfforts, MaxContext: maxModelContext,
-		DefaultModel: a.translator.defaultModel(), CanAuthorize: signedIn && a.translator.available(),
+		DefaultModel: qoderModelKey(a.translator.defaultModel()), CanAuthorize: signedIn && a.translator.available(),
 	}
 	status := http.StatusOK
 	var formError string
@@ -223,7 +240,7 @@ func (a *webApp) models(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && r.PostForm.Get("action") != "authorize" {
 		// 浏览器不会提交被禁用的已保存选项，保留它，避免下次翻译意外切回默认模型。
 		if r.PostForm.Has("model") {
-			data.Settings.Model = strings.TrimSpace(r.PostForm.Get("model"))
+			data.Settings.Model = qoderModelKey(strings.TrimSpace(r.PostForm.Get("model")))
 		}
 		data.Settings.Effort = r.PostForm.Get("effort")
 		var windowErr error

@@ -4,6 +4,7 @@
 
 - **标签栏** 指阅读器左侧用于切换全部文章、未读、已读、收藏和订阅源的导航栏。
 - **文章栏** 指标签栏右侧显示文章列表、批次和分页的栏。打开文章后，完整内容显示在右侧正文区。
+- 首页 指的就是全部文章页
 
 ## 打包和部署
 
@@ -14,3 +15,4 @@
 - 打包通过 `-ldflags -X` 把 `version` 和构建时间注入二进制（`main.buildVersion`、`main.buildTime`，时间用 `2006-01-02T15:04` 无空格格式），页面侧栏底部和 `/healthz` 会显示，用于核对部署是否生效；不要删除这些注入或改动时间格式。
 - 镜像内置 Linux 版 QoderCN CLI：打包时下载 Debian 运行时和 qoderclicn 并组装两层镜像；容器内执行 `docker exec <容器名> qodercn login` 完成登录，登录态保存在数据卷的 `/data/.qoder-cn`。
 - 极空间部署使用 `scripts/deploy-nas.ps1`，可先用 `-Plan` 校验镜像包与版本；首次部署或 `-Reset` 全量重装需通过 `-NasSsh` 或 `MINT_NAS_SSH` 提供有 Docker 权限的 SSH 登录目标。
+- 每次任务完成不需要帮我部署极空间，我都是自己动手用任务部署

@@ -194,7 +194,7 @@ const submitFeedAction = (link, action) => {
   const { feedId, feedName, feedPinned } = link.dataset;
   const fields = { csrf };
   if (action === "delete") {
-    if (!window.confirm(`删除订阅「${feedName || link.title}」及其全部文章和收藏？`)) return;
+    if (!window.confirm(`确认删除订阅「${feedName || link.title}」？它的文章、收藏和浏览记录也会一并删除。`)) return;
     fields.confirm = "yes";
   } else {
     const url = new URL(window.location.href);
@@ -216,6 +216,27 @@ const submitFeedAction = (link, action) => {
   document.body.append(form);
   form.submit();
 };
+
+document.querySelector("[data-delete-feed]")?.addEventListener("click", (event) => {
+  // 脚本不可用时，仍可展开详情在原页确认删除。
+  event.preventDefault();
+  submitFeedAction(event.currentTarget, "delete");
+});
+
+const sortRead = document.querySelector("[data-sort-read]");
+if (sortRead) {
+  const heading = sortRead.closest("th");
+  const list = sortRead.closest("table").tBodies[0];
+  const rows = [...list.rows];
+  sortRead.addEventListener("click", (event) => {
+    const current = heading.getAttribute("aria-sort");
+    const order = event.target.dataset.order || (current === "descending" ? "ascending" : "descending");
+    const direction = order === "ascending" ? 1 : -1;
+    heading.setAttribute("aria-sort", order);
+    rows.sort((a, b) => direction * (Number(a.dataset.readCount) - Number(b.dataset.readCount)));
+    list.append(...rows);
+  });
+}
 
 if (feedMenu) {
   document.addEventListener("contextmenu", (event) => {
