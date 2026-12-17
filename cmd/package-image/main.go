@@ -25,7 +25,7 @@ import (
 
 const (
 	imageName       = "mint-rss"
-	version         = "v2.4"
+	version         = "v2.5"
 	imageTag        = imageName + ":" + version
 	imageArch       = "amd64"
 	imageArchive    = imageName + "-" + version + ".tar"
